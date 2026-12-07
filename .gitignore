@@ -1,0 +1,19 @@
+# 本地临时文件
+.tmp-*
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.env
+
+# 嘉立创 EDA / 工程快照临时产物
+*.eprj3.bak
+backup/
+
+# 操作系统
+Thumbs.db
+.DS_Store
