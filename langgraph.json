@@ -1,0 +1,12 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "hello": "./src/chipflow/hello.py:graph",
+    "agent": "./src/chipflow/quickstart_agent.py:graph",
+    "research": "./src/chipflow/research_agent.py:graph",
+    "node1": "./src/chipflow/workflow/node1.py:graph",
+    "node2": "./src/chipflow/workflow/node2_extract.py:graph"
+  },
+  "python_version": "3.11",
+  "env": ".env"
+}

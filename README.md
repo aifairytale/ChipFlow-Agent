@@ -186,6 +186,35 @@ PCB 设计最贵的不是"画"，而是"改"。
 
 > ⚠️ **当前仓库处于立项与架构设计阶段**：本节命令为规划形态，发布后将随每个里程碑更新。请以 [路线图](#9-交付物与路线图) 的勾选状态为准，不要假定未勾选项可用。
 
+**已可用：LangGraph 开发环境、Hello World、ReAct Agent、联网检索示例、DCDC 节点 1（需求获取 + 数据手册下载）、节点 2（PDF 结构化抽取）**
+
+工程骨架与依赖已经落地，下面这些图都能直接跑：
+
+```powershell
+uv sync                # 按 uv.lock 安装依赖（Python 3.11+）
+uv run chipflow-hello  # 最小示例：START → greet → compose → END（无需 API Key）
+
+# ReAct Agent 示例（官方 Quickstart 那张图，接入 DeepSeek）
+Copy-Item .env.example .env   # 填入 DEEPSEEK_API_KEY（TAVILY_API_KEY 可选）
+uv run python scripts/check_deepseek.py
+uv run chipflow-agent
+
+# 联网检索 Agent：先搜索、必要时抓正文、带来源编号作答
+uv run chipflow-research "嘉立创四层板做阻抗控制，线宽和叠层大概怎么定？"
+
+# DCDC 节点 1：需求获取 + 数据手册 PDF 下载（没给 LCSC 编号会追问，最多 3 次）
+uv run chipflow-node1 --requirement "12V 转 5V 2A 的 DCDC，主芯片 C42376977"
+
+# DCDC 节点 2：PDF → datasheet.json（电子件、无 OCR；EasyEDA 未启动时加 --no-pins）
+uv run chipflow-node2 --lcsc C15051 --requirement "12V 转 5V 2A DCDC"
+uv run chipflow-node2 --lcsc C15051 --dump-prompt   # 只看拆解结果与提示词
+
+# 启动 LangGraph 开发服务器（API: http://127.0.0.1:2024，已注册 hello / agent / research / node1 / node2）
+scripts\langgraph.cmd dev --no-browser --no-reload --port 2024
+```
+
+文档：[环境搭建](docs/langgraph-quickstart.md) · [ReAct Agent 逐行精讲](docs/langgraph-agent-tutorial.md) · [LangGraph 与网络搜索](docs/langgraph-web-search.md) · [节点 2 提示词与实现方案](docs/node2-datasheet-extraction.md) · [节点 3 提示词、实现方案与 profile](docs/node3-recipe-selection.md)
+
 ```bash
 # 目标形态（规划中）
 git clone https://github.com/aifairytale/ChipFlow-Agent.git
@@ -246,6 +275,12 @@ chipflow ui
 
 - [x] 立项：方法论、架构与工作流节点定义
 - [x] 仓库初始化与 README
+- [x] LangGraph 开发环境 + Hello World 图（`START → greet → compose → END`）
+- [x] LangGraph ReAct Agent 示例（官方 Quickstart + DeepSeek 工具调用）
+- [x] 联网检索能力（搜索工具 + 多后端降级 + 来源引用）
+- [x] DCDC 节点 1：需求获取 + LCSC 数据手册下载（缓存 / 重试 / 追问）
+- [x] DCDC 节点 2：数据手册结构化抽取（电子件无 OCR；schema 校验 / 重试 / 引脚比对 / 举手）
+- [ ] DCDC 节点 3：recipe 选型 + 参数化（提示词与 dsh profile 已出，待实现）
 - [ ] 嘉立创 EDA CLI 工具集封装（节点级契约）
 - [ ] LangGraph 状态机骨架 + `.eprj3` Git 快照状态层
 - [ ] SCH 链路跑通（G1–G6）
