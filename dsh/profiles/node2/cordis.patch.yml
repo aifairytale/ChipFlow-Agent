@@ -1,0 +1,21 @@
+# node2 数据手册抽取：最小能力集
+# - 只读文本 + 读图，不写文件、不执行 shell、不联网
+# - README/手册是外部输入：关掉 shell 同时消除提示词注入的执行通道
+- id: persistent-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()

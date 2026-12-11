@@ -1,0 +1,38 @@
+[project]
+name = "chipflow-agent"
+version = "0.1.0"
+description = "芯流 ChipFlow —— 基于 LangGraph 的硬件设计工作流"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "deepseek-harness-sdk==0.2.3a3",
+    "langchain-openai>=1.8.7",
+    "langgraph>=1.0",
+    "pydantic>=2.14",
+    "pymupdf>=2.2",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+chipflow-hello = "chipflow.hello:main"
+chipflow-agent = "chipflow.quickstart_agent:main"
+chipflow-research = "chipflow.research_agent:main"
+chipflow-node1 = "chipflow.workflow.node1:main"
+chipflow-node2 = "chipflow.workflow.node2_extract:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chipflow"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "colorama>=0.4.6",
+    "langgraph-cli[inmem]>=0.4.45",
+    "pytest>=9.2.0",
+]

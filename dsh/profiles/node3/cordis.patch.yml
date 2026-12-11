@@ -1,0 +1,22 @@
+# node3 recipe 选型 + 参数化：只读文本，不写文件、不执行 shell、不联网
+# - 输入是节点 2 产出的 datasheet.json 与 Python 预先生成的 recipe_catalog.json
+# - 输出 recipe_plan JSON 走 final_response，由 Python 执行 recipe.js apply，
+#   避免让模型直接改 design.json
+- id: persistent-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: false
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()

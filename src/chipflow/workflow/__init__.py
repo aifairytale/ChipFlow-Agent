@@ -1,0 +1,7 @@
+"""芯流 ChipFlow 的 LangGraph 工作流节点。
+
+一个节点 = 一次可验证的设计动作；节点之间的状态通过 `ChipFlowState` 传递。
+当前已实现：
+- 节点 1：需求获取 + 数据手册 PDF 下载（node1.py）；
+- 节点 2：数据手册结构化抽取（node2_extract.py，电子件、无 OCR）。
+"""

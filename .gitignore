@@ -10,9 +10,25 @@ venv/
 *.egg-info/
 .env
 
+# 测试与类型检查缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# LangGraph 开发服务器运行时产物
+.langgraph_api/
+langgraph-core-*/
+
 # 嘉立创 EDA / 工程快照临时产物
 *.eprj3.bak
 backup/
+
+# ChipFlow 节点运行产物（数据手册 PDF / 需求档，按需保留后可删）
+work/node1/
+work/node2/
+
+# DSH 运行时 home（profile 由 dsh/profiles/ 物化，运行产物不入库）
+.dsh-home/
 
 # 操作系统
 Thumbs.db
