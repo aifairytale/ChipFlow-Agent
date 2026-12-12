@@ -1,0 +1,662 @@
+"""节点 3 recipe 选型 / 计划校验 / 组装 / 重试测试（离线，不调模型）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from chipflow.workflow import node3_recipe as n3
+from chipflow.workflow.recipe_prepare import build_catalog, skill_dir
+
+LCSC = "C42376977"
+NODE_AVAILABLE = shutil.which("node") is not None
+
+
+def spec_8pin() -> dict:
+    return {
+        "part": {
+            "lcsc": LCSC,
+            "mfr_pn": "XXL1509-5.0",
+            "manufacturer": "XBLW",
+            "topology": "buck",
+            "description": "4.5-40V 输入，5V/3A 固定输出，SOIC-8",
+        },
+        "vout": {"settable": False, "fixed": 5.0, "vref": None, "formula": None},
+        "vin": {"min": 4.5, "max": 40},
+        "iout": {"max": 3.0},
+        "pins": [
+            {"num": "1", "name": "VIN", "type": "power", "function": "输入"},
+            {"num": "2", "name": "SW", "type": "output", "function": "开关"},
+            {"num": "3", "name": "FB", "type": "input", "function": "反馈"},
+            {"num": "4", "name": "EN", "type": "input", "function": "使能"},
+            {"num": "5", "name": "GND", "type": "ground", "function": "地"},
+            {"num": "6", "name": "GND", "type": "ground", "function": "地"},
+            {"num": "7", "name": "GND", "type": "ground", "function": "地"},
+            {"num": "8", "name": "GND", "type": "ground", "function": "地"},
+        ],
+        "app_circuit": {
+            "components": [
+                {"ref": "L1", "kind": "inductor", "value": "10uH", "connects": ["SW", "5V"]}
+            ],
+            "description": "典型降压应用",
+            "notes": [],
+        },
+        "tunable": [],
+        "missing": [],
+        "conflicts": [],
+    }
+
+
+def spec_6pin() -> dict:
+    spec = spec_8pin()
+    spec["part"]["description"] = "SOT23-6 降压"
+    spec["pins"] = spec["pins"][:6]
+    return spec
+
+
+def catalog_stub() -> dict:
+    return {
+        "recipe_count": 2,
+        "recipes": [
+            {
+                "name": "buck-5v",
+                "parts": ["C1", "U1", "L1", "R1", "R2", "C2"],
+                "nets": ["5V", "FB", "GND", "SW_PHASE", "VIN"],
+                "params": {},
+                "blocks": ["BUCK CONVERTER"],
+            },
+            {
+                "name": "ldo-3v3",
+                "parts": ["U1", "C1", "C2"],
+                "nets": ["3V3", "GND", "5V"],
+                "params": {},
+                "blocks": ["LDO"],
+            },
+        ],
+    }
+
+
+def _net_for_pin(name: str) -> str:
+    return {
+        "VIN": "VIN",
+        "SW": "SW_PHASE",
+        "FB": "FB",
+        "EN": "VIN",
+        "GND": "GND",
+    }.get(name.upper(), "NC")
+
+
+def plan_recipe(spec: dict | None = None, **overrides) -> dict:
+    spec = spec or spec_8pin()
+    plan = {
+        "strategy": "recipe",
+        "topology": "buck",
+        "base_recipes": [
+            {"name": "buck-5v", "reason": "唯一 buck 骨架", "params": {}, "net_renames": {}}
+        ],
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {
+                pin["num"]: _net_for_pin(str(pin.get("name") or ""))
+                for pin in spec["pins"]
+            },
+        },
+        "parameterization": [
+            {"target": "R1", "value": "10k", "basis": "手册", "evidence_pages": [8]}
+        ],
+        "expect": {"decoupling": True},
+        "unresolved": [],
+        "notes": [],
+    }
+    plan.update(overrides)
+    return plan
+
+
+class FakeRunner:
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.calls: list[str] = []
+
+    def __call__(self, system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+        self.calls.append(user_prompt)
+        return self.replies.pop(0)
+
+
+def fake_catalog_builder(path: Path) -> dict:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = catalog_stub()
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def fake_applier(name: str, design_path: Path, params: dict, renames: dict) -> None:
+    """模拟 recipe.js apply buck-5v 的 6 脚模板。"""
+    assert name == "buck-5v"
+    design = {
+        "name": "C42376977-design",
+        "parts": [
+            {"id": "C1", "symbol": "CAP", "footprint": "C0603", "value": "10uF", "pins": {"1": "VIN", "2": "GND"}},
+            {
+                "id": "U1",
+                "symbol": {"name": "BUCK_MOD_6P", "pins": ["1:VIN", "2:GND", "3:EN", "4:SW", "5:FB", "6:5V"]},
+                "footprint": {"name": "BUCK_MOD_6P", "pads": [[i, 0, 0, 10, 10] for i in range(1, 7)]},
+                "value": "12V→5V",
+                "pins": {"1": "VIN", "2": "GND", "3": "VIN", "4": "SW_PHASE", "5": "FB", "6": "5V"},
+            },
+            {"id": "L1", "symbol": "IND", "footprint": "L0603", "value": "10uH", "pins": {"1": "SW_PHASE", "2": "5V"}},
+            {"id": "R1", "symbol": "RES", "footprint": "R0603", "value": "100k", "pins": {"1": "5V", "2": "FB"}},
+            {"id": "R2", "symbol": "RES", "footprint": "R0603", "value": "33k", "pins": {"1": "FB", "2": "GND"}},
+            {"id": "C2", "symbol": "CAP", "footprint": "C0603", "value": "22uF", "pins": {"1": "5V", "2": "GND"}},
+        ],
+        "blocks": [{"title": "BUCK CONVERTER", "parts": ["C1", "U1", "L1", "R1", "R2", "C2"]}],
+        "powers": {"VIN": "up", "GND": "down", "5V": "up"},
+        "expect": {"divider": [{"input": "5V", "output": "FB", "top": "R1", "bottom": "R2", "vref": 1.24}]},
+    }
+    design_path.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
+
+
+def make_node2(tmp_path: Path, spec: dict | None = None) -> Path:
+    work = tmp_path / "work"
+    target = work / LCSC
+    target.mkdir(parents=True)
+    (target / "datasheet.json").write_text(
+        json.dumps(spec or spec_8pin(), ensure_ascii=False), encoding="utf-8"
+    )
+    (target / "extraction_report.json").write_text(
+        json.dumps({"status": "ok", "conflicts": [], "missing": []}),
+        encoding="utf-8",
+    )
+    (target / "requirement.json").write_text(
+        json.dumps({"requirement": "12V to 5V 2A DCDC"}), encoding="utf-8"
+    )
+    return work
+
+
+def state_for(work: Path, tmp_path: Path) -> dict:
+    return {
+        "lcsc": LCSC,
+        "work_dir": str(work),
+        "out_dir": str(tmp_path / "out"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# plan 校验
+# ---------------------------------------------------------------------------
+def test_valid_recipe_plan_passes() -> None:
+    assert n3.validate_plan(plan_recipe(), spec=spec_8pin(), catalog=catalog_stub()) == []
+
+
+def test_unknown_recipe_rejected() -> None:
+    plan = plan_recipe()
+    plan["base_recipes"][0]["name"] = "buck-12v"
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("不在 recipe_catalog" in item for item in errors)
+
+
+def test_topology_mismatch_rejected() -> None:
+    plan = plan_recipe(topology="boost")
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("topology" in item for item in errors)
+
+
+def test_ic_lcsc_and_pin_set_must_match() -> None:
+    plan = plan_recipe()
+    plan["ic_binding"]["lcsc"] = "C999999"
+    plan["ic_binding"]["pins"].pop("8")
+    plan["ic_binding"]["pins"]["9"] = "NC"
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("ic_binding.lcsc" in item for item in errors)
+    assert any("引脚号必须" in item and "缺少" in item for item in errors)
+    assert any("多出" in item for item in errors)
+
+
+def test_geometry_keys_and_unresolved_rejected() -> None:
+    plan = plan_recipe()
+    plan["custom_design"] = {"parts": [{"id": "U1", "pins": {"1": "VIN"}}], "sch": {}}
+    plan["unresolved"] = [{"item": "补偿", "reason": "手册未给"}]
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("几何字段" in item for item in errors)
+    assert any("unresolved 非空" in item for item in errors)
+
+
+def test_recipe_and_custom_are_mutually_exclusive() -> None:
+    plan = plan_recipe()
+    plan["custom_design"] = {
+        "parts": [{"id": "C4", "symbol": "CAP", "pins": {"1": "SS", "2": "GND"}}]
+    }
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("二选一" in item for item in errors)
+
+    custom_plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "base_recipes": [{"name": "buck-5v"}],
+        "custom_design": {"parts": [{"id": "U1", "pins": {"1": "VIN"}}]},
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {pin["num"]: "VIN" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+    errors = n3.validate_plan(
+        custom_plan, spec=spec_8pin(), catalog=catalog_stub()
+    )
+    assert any("不应再给 base_recipes" in item for item in errors)
+
+
+def test_recipe_plan_cannot_parameterize_custom_only_part() -> None:
+    plan = plan_recipe()
+    plan["custom_design"] = {
+        "parts": [{"id": "C4", "symbol": "CAP", "pins": {"1": "SS", "2": "GND"}}]
+    }
+    plan["parameterization"] = [{"target": "C4", "value": "22nF"}]
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("C4" in item and "不在候选" in item for item in errors)
+
+
+def test_parameterization_target_and_value_checked() -> None:
+    plan = plan_recipe()
+    plan["parameterization"] = [
+        {"target": "R9", "value": "10k"},
+        {"target": "R1", "value": "按公式计算"},
+    ]
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("R9" in item for item in errors)
+    assert any("不是可解析的值" in item for item in errors)
+
+
+def test_custom_plan_requires_parts_and_pins() -> None:
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {"id": "U1", "pins": {"1": "VIN"}},
+                {"id": "U1", "value": "x"},
+            ]
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {"1": "VIN"},
+        },
+        "unresolved": [],
+    }
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("id 重复" in item for item in errors)
+    assert any("缺少 pins" in item for item in errors)
+
+
+def test_parse_agent_json_tolerates_fence() -> None:
+    text = "说明\n```json\n{\"strategy\": \"custom\"}\n```\n尾注"
+    assert n3.parse_agent_json(text)["strategy"] == "custom"
+    with pytest.raises(n3.PlanError):
+        n3.parse_agent_json("不是 JSON")
+
+
+# ---------------------------------------------------------------------------
+# 组装
+# ---------------------------------------------------------------------------
+def test_apply_plan_adapts_8pin_ic(tmp_path: Path) -> None:
+    design_path = tmp_path / "design.json"
+    design, notes = n3.apply_plan(
+        plan_recipe(),
+        spec=spec_8pin(),
+        lcsc=LCSC,
+        design_path=design_path,
+        applier=fake_applier,
+    )
+    assert design["parts"]
+    u1 = next(part for part in design["parts"] if part["id"] == "U1")
+    assert set(u1["pins"]) == {str(index) for index in range(1, 9)}
+    assert u1["lcsc"] == LCSC
+    assert len(u1["symbol"]["pins"]) == 8
+    assert u1["footprint"] == {"auto": "SOP", "pins": 8}
+    assert notes
+    by_id = {part["id"]: part for part in design["parts"]}
+    assert by_id["R1"]["value"] == "10k"
+    assert design["expect"]["decoupling"] is True
+    # recipe 自带 divider 保留，plan 的新键合并进来
+    assert design["expect"]["divider"]
+
+
+def test_apply_plan_replaces_unresolvable_ic_footprint(tmp_path: Path) -> None:
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": {
+                        "name": "MP2338_8P",
+                        "pins": [f"{index}:P{index}" for index in range(1, 9)],
+                    },
+                    "footprint": "SOT583",
+                    "value": "MP2338GTL",
+                    "pins": {"1": "VIN"},
+                }
+            ],
+            "blocks": [],
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "MP2338GTL",
+            "pins": {pin["num"]: "GND" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+    design, notes = n3.apply_plan(
+        plan, spec=spec_8pin(), lcsc=LCSC, design_path=tmp_path / "d.json"
+    )
+    u1 = design["parts"][0]
+    assert u1["symbol"]["name"] == "MP2338_8P"  # 引脚数已匹配，不重建符号
+    assert u1["footprint"] == {"auto": "SOP", "pins": 8}
+    assert any("SOT583" in item for item in notes)
+
+
+def test_apply_plan_maps_unknown_passive_footprints(tmp_path: Path) -> None:
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": "MP2338_8P",
+                    "footprint": "SOT583",
+                    "value": "MP2338GTL",
+                    "pins": {"1": "VIN"},
+                },
+                {
+                    "id": "C1A",
+                    "symbol": "CAP",
+                    "footprint": "C1206",
+                    "value": "22uF",
+                    "pins": {"1": "VIN", "2": "GND"},
+                },
+            ],
+            "blocks": [],
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "MP2338GTL",
+            "pins": {pin["num"]: "GND" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+    design, notes = n3.apply_plan(
+        plan, spec=spec_8pin(), lcsc=LCSC, design_path=tmp_path / "d.json"
+    )
+    by_id = {part["id"]: part for part in design["parts"]}
+    assert by_id["C1A"]["footprint"] == "C0603"
+    assert any("C1206" in item for item in notes)
+
+
+def test_apply_plan_custom_preserves_parts(tmp_path: Path) -> None:
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": "BUCK_MOD_6P",
+                    "footprint": "SOIC-8",
+                    "value": "XXL1509-5.0",
+                    "pins": {"1": "VIN"},
+                }
+            ],
+            "blocks": [{"title": "BUCK", "parts": ["U1"]}],
+            "powers": {"VIN": "up", "GND": "down"},
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {pin["num"]: "GND" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+    design, _ = n3.apply_plan(
+        plan, spec=spec_8pin(), lcsc=LCSC, design_path=tmp_path / "d.json"
+    )
+    assert design["name"] == f"{LCSC}-design"
+    assert len(design["parts"][0]["symbol"]["pins"]) == 8
+
+
+def test_connectivity_catches_missing_recipe_periphery() -> None:
+    design = {
+        "parts": [
+            {"id": "U1", "pins": {"1": "VIN", "2": "BST", "3": "GND"}},
+            {"id": "C1", "pins": {"1": "VIN", "2": "GND"}},
+        ]
+    }
+    spec = {
+        "pins": [
+            {"num": "1", "name": "VIN"},
+            {"num": "2", "name": "BST"},
+            {"num": "3", "name": "GND"},
+        ],
+        "app_circuit": {
+            "components": [
+                {"ref": "C3", "kind": "capacitor", "value": "0.1uF", "connects": ["BST", "SW"]}
+            ]
+        },
+    }
+    errors = n3.validate_design_connectivity(design, spec=spec, ic_ref="U1")
+    assert any("BST" in item and "一个引脚" in item for item in errors)
+    assert any("BST" in item and "没有非 IC 器件" in item for item in errors)
+
+
+def test_connectivity_accepts_fully_connected_design() -> None:
+    design = {
+        "parts": [
+            {"id": "U1", "pins": {"1": "VIN", "2": "SW", "3": "GND"}},
+            {"id": "L1", "pins": {"1": "SW", "2": "5V"}},
+            {"id": "C1", "pins": {"1": "VIN", "2": "GND"}},
+            {"id": "C2", "pins": {"1": "5V", "2": "GND"}},
+        ]
+    }
+    spec = {
+        "pins": [
+            {"num": "1", "name": "VIN"},
+            {"num": "2", "name": "SW"},
+            {"num": "3", "name": "GND"},
+        ],
+        "app_circuit": {
+            "components": [
+                {"ref": "L1", "kind": "inductor", "value": "10uH", "connects": ["SW", "VOUT"]}
+            ]
+        },
+    }
+    assert n3.validate_design_connectivity(design, spec=spec, ic_ref="U1") == []
+
+
+# ---------------------------------------------------------------------------
+# select 编排
+# ---------------------------------------------------------------------------
+def test_select_success(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    runner = FakeRunner([json.dumps(plan_recipe())])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        geometry_check=lambda design, project: [],
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_plan"]["strategy"] == "recipe"
+    assert result["design"]["parts"]
+    report = result["recipe_report"]
+    assert report["status"] == "ok"
+    assert report["attempts"] == 1
+    assert Path(report["plan_path"]).is_file()
+    assert Path(report["design_path"]).is_file()
+    assert report["timings"]["recipe_prepare_seconds"] >= 0
+    assert len(report["timings"]["agent_seconds"]) == 1
+
+
+def test_select_retries_after_plan_validation_error(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    bad = plan_recipe(topology="boost")
+    runner = FakeRunner([json.dumps(bad), json.dumps(plan_recipe())])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        geometry_check=lambda design, project: [],
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_report"]["attempts"] == 2
+    assert len(runner.calls) == 2
+    assert "错误如下" in runner.calls[1]
+
+
+def test_select_unresolved_needs_human(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    plan = plan_recipe()
+    plan["unresolved"] = [{"item": "vref", "reason": "手册未给"}]
+    runner = FakeRunner([json.dumps(plan), json.dumps(plan)])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        geometry_check=lambda design, project: [],
+    )
+    assert result["status"] == "needs_human"
+    assert result["recipe_report"]["unresolved"]
+    assert (tmp_path / "out" / LCSC / "recipe_plan.invalid.json").is_file()
+
+
+def test_select_fails_when_agent_output_unparseable(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    runner = FakeRunner(["不是 JSON", "仍然不是 JSON"])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        geometry_check=lambda design, project: [],
+    )
+    assert result["status"] == "failed"
+
+
+def test_select_rejects_node2_needs_human(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    report = json.loads(
+        (work / LCSC / "extraction_report.json").read_text(encoding="utf-8")
+    )
+    report["status"] = "needs_human"
+    report["conflicts"] = [{"kind": "value", "detail": "x"}]
+    (work / LCSC / "extraction_report.json").write_text(
+        json.dumps(report, ensure_ascii=False), encoding="utf-8"
+    )
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=FakeRunner([]),
+        catalog_builder=fake_catalog_builder,
+    )
+    assert result["status"] == "failed"
+    assert "节点 2 未通过硬门" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# 真实 recipe / build.js（需要 node；离线）
+# ---------------------------------------------------------------------------
+@pytest.mark.skipif(not NODE_AVAILABLE, reason="需要 node 才能跑 recipe.js / build.js")
+def test_recipe_catalog_has_all_templates(tmp_path: Path) -> None:
+    catalog = build_catalog(tmp_path / "recipe_catalog.json")
+    assert catalog["recipe_count"] >= 20
+    names = {item["name"] for item in catalog["recipes"]}
+    assert "buck-5v" in names
+    for item in catalog["recipes"]:
+        assert item["parts"]
+        assert item["nets"]
+
+
+@pytest.mark.skipif(not NODE_AVAILABLE, reason="需要 node 才能跑 recipe.js / build.js")
+def test_apply_8pin_ic_and_geometry_with_real_recipe(tmp_path: Path) -> None:
+    design_path = tmp_path / "design.json"
+    plan = {
+        "strategy": "recipe",
+        "topology": "buck",
+        "base_recipes": [{"name": "buck-5v"}],
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {
+                "1": "VIN",
+                "2": "GND",
+                "3": "VIN",
+                "4": "SW_PHASE",
+                "5": "FB",
+                "6": "5V",
+                "7": "GND",
+                "8": "GND",
+            },
+        },
+        "unresolved": [],
+    }
+    design, notes = n3.apply_plan(
+        plan,
+        spec=spec_8pin(),
+        lcsc=LCSC,
+        design_path=design_path,
+        base=skill_dir(),
+    )
+    assert notes
+    errors = n3.run_geometry_check(design_path, tmp_path / "proj")
+    assert errors == [], errors
+
+
+@pytest.mark.skipif(not NODE_AVAILABLE, reason="需要 node 才能跑 recipe.js / build.js")
+def test_apply_and_geometry_with_real_recipe(tmp_path: Path) -> None:
+    design_path = tmp_path / "design.json"
+    spec = spec_6pin()
+    # 6 脚模板：映射到 recipe 的 VIN/GND/EN/SW_PHASE/FB/5V
+    binding = {
+        "1": "VIN",
+        "2": "GND",
+        "3": "VIN",
+        "4": "SW_PHASE",
+        "5": "FB",
+        "6": "5V",
+    }
+    plan = {
+        "strategy": "recipe",
+        "topology": "buck",
+        "base_recipes": [{"name": "buck-5v"}],
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": binding,
+        },
+        "unresolved": [],
+    }
+    design, notes = n3.apply_plan(
+        plan,
+        spec=spec,
+        lcsc=LCSC,
+        design_path=design_path,
+        base=skill_dir(),
+    )
+    assert notes == []
+    errors = n3.run_geometry_check(design_path, tmp_path / "proj")
+    assert errors == [], errors

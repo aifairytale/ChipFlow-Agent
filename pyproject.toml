@@ -19,6 +19,7 @@ chipflow-agent = "chipflow.quickstart_agent:main"
 chipflow-research = "chipflow.research_agent:main"
 chipflow-node1 = "chipflow.workflow.node1:main"
 chipflow-node2 = "chipflow.workflow.node2_extract:main"
+chipflow-node3 = "chipflow.workflow.node3_recipe:main"
 
 [build-system]
 requires = ["hatchling"]
