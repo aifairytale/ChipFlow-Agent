@@ -1,0 +1,23 @@
+# node4 原理图几何绘制：只读电路/手册/几何文本 + 读图，不写文件、不执行 shell、不联网
+# - 输入是节点 3 的 design.json、datasheet.json，以及 Python 预生成的
+#   geometry_base.json / geometry_placed.json（build.js --geometry 的引脚坐标）
+# - 输出由 agent 一次性写在 final_response 里，由 Python 校验并落盘 design.json
+# - read + read_image + working_directory：几何必须按实际引脚坐标落线，手册图只读
+- id: persistent-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()

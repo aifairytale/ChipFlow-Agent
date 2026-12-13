@@ -1,0 +1,397 @@
+"""节点 4 原理图几何绘制 / 计划校验 / 重试测试（离线，不调真实模型）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from chipflow.workflow import node4_schematic as n4
+
+LCSC = "C0000001"
+NODE_AVAILABLE = shutil.which("node") is not None
+SKILL_AVAILABLE = NODE_AVAILABLE and (n4.skill_dir() / "scripts" / "build.js").is_file()
+REAL_BUILD = pytest.mark.skipif(
+    not SKILL_AVAILABLE, reason="需要 node + easyeda-eprj3 skill 才能跑 build.js"
+)
+
+
+def design_2part() -> dict:
+    return {
+        "name": "node4-smoke",
+        "parts": [
+            {
+                "id": "C1",
+                "symbol": "CAP",
+                "footprint": "C0603",
+                "value": "10uF",
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+            {
+                "id": "R1",
+                "symbol": "RES",
+                "footprint": "R0603",
+                "value": "100k",
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+        ],
+        "blocks": [{"title": "INPUT", "parts": ["C1", "R1"]}],
+        "powers": {"VIN": "up", "GND": "down"},
+    }
+
+
+def datasheet_stub() -> dict:
+    return {
+        "part": {"lcsc": LCSC, "mfr_pn": "TEST", "topology": "buck"},
+        "pins": [
+            {"num": "1", "name": "VIN", "type": "power"},
+            {"num": "2", "name": "GND", "type": "ground"},
+        ],
+        "app_circuit": {"components": [], "description": "test"},
+        "conflicts": [],
+        "missing": [],
+    }
+
+
+PLACE_OK = {
+    "place": {"C1": [200, 400, 0], "R1": [300, 500, 0]},
+    "frames": {"1": [100, 300, 400, 600]},
+    "notes": ["输入器件放在左侧"],
+}
+
+WIRE_OK = {
+    "wires": [
+        {"net": "VIN", "points": [[180, 400], [180, 500], [280, 500]]},
+        {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]]},
+    ],
+    "flags": [
+        {"net": "VIN", "at": [180, 400], "kind": "up"},
+        {"net": "GND", "at": [220, 400], "kind": "down"},
+    ],
+    "ports": [],
+    "notes": [],
+}
+
+
+class FakeRunner:
+    """按系统提示词区分布局/走线，按顺序返回预置回复。"""
+
+    def __init__(self, place_replies: list[dict | str], wire_replies: list[dict | str]) -> None:
+        self.place_replies = list(place_replies)
+        self.wire_replies = list(wire_replies)
+        self.place_calls: list[str] = []
+        self.wire_calls: list[str] = []
+
+    @staticmethod
+    def _render(reply: dict | str) -> str:
+        return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
+
+    def __call__(self, system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+        if "布局工程师" in system_prompt:
+            self.place_calls.append(user_prompt)
+            return self._render(self.place_replies.pop(0))
+        self.wire_calls.append(user_prompt)
+        return self._render(self.wire_replies.pop(0))
+
+
+def make_inputs(tmp_path: Path, design: dict | None = None) -> tuple[dict, Path, Path]:
+    work = tmp_path / "work" / "node3" / LCSC
+    work.mkdir(parents=True)
+    design_path = work / "design.json"
+    design_path.write_text(
+        json.dumps(design or design_2part(), ensure_ascii=False), encoding="utf-8"
+    )
+    (work / "datasheet.json").write_text(
+        json.dumps(datasheet_stub(), ensure_ascii=False), encoding="utf-8"
+    )
+    (work / "requirement.json").write_text(
+        json.dumps({"lcsc": LCSC, "requirement": "12V to 5V 2A DCDC"}),
+        encoding="utf-8",
+    )
+    state = {"lcsc": LCSC, "design_path": str(design_path)}
+    return state, design_path, tmp_path / "work" / "node4" / LCSC
+
+
+def geometry_for_wire(design: dict | None = None) -> dict:
+    """与 PLACE_OK 对应的 sheetAt，用于纯单测。"""
+    design = design or design_2part()
+    return {
+        "units": {"pcb": "mil", "schematic": "sheet units"},
+        "parts": [
+            {
+                "ref": "C1",
+                "bbox": {"x1": -10, "y1": -8, "x2": 10, "y2": 8},
+                "place": [200, 400, 0],
+                "pins": [
+                    {"num": "1", "name": "1", "net": "VIN", "at": [-20, 0], "sheetAt": [180, 400]},
+                    {"num": "2", "name": "2", "net": "GND", "at": [20, 0], "sheetAt": [220, 400]},
+                ],
+            },
+            {
+                "ref": "R1",
+                "bbox": {"x1": -10, "y1": -4, "x2": 10, "y2": 4},
+                "place": [300, 500, 0],
+                "pins": [
+                    {"num": "1", "name": "1", "net": "VIN", "at": [-20, 0], "sheetAt": [280, 500]},
+                    {"num": "2", "name": "2", "net": "GND", "at": [20, 0], "sheetAt": [320, 500]},
+                ],
+            },
+        ],
+        "footprints": [],
+    }
+
+
+def geometry_base_for_place() -> dict:
+    base = geometry_for_wire()
+    for part in base["parts"]:
+        for pin in part["pins"]:
+            pin.pop("sheetAt", None)
+    return base
+
+
+# ---------------------------------------------------------------------------
+# 计划校验
+# ---------------------------------------------------------------------------
+def test_validate_place_plan_ok() -> None:
+    errors = n4.validate_place_plan(
+        PLACE_OK, design_2part(), geometry_base_for_place()
+    )
+    assert errors == []
+
+
+def test_validate_place_plan_missing_part_and_wires() -> None:
+    errors = n4.validate_place_plan(
+        {"place": {"C1": [200, 400, 0]}, "frames": {"1": [100, 300, 400, 600]}, "wires": []},
+        design_2part(),
+        geometry_base_for_place(),
+    )
+    assert any("只能输出 place/frames/notes" in error for error in errors)
+
+
+def test_validate_place_plan_frame_must_contain_part() -> None:
+    plan = {
+        "place": {"C1": [200, 400, 0], "R1": [300, 500, 0]},
+        "frames": {"1": [100, 300, 250, 600]},
+    }
+    errors = n4.validate_place_plan(plan, design_2part(), geometry_base_for_place())
+    assert any("没有完全包住 R1" in error for error in errors)
+
+
+def test_validate_place_plan_requires_every_block_frame() -> None:
+    plan = {"place": PLACE_OK["place"], "frames": {}}
+    errors = n4.validate_place_plan(plan, design_2part(), geometry_base_for_place())
+    assert any("frames 缺少 block 框" in error for error in errors)
+
+
+def test_validate_wire_plan_rejects_diagonal_and_unknown_net() -> None:
+    plan = {
+        "wires": [
+            {"net": "VIN", "points": [[180, 400], [280, 500]]},
+            {"net": "NOPE", "points": [[0, 0], [10, 0]]},
+        ]
+    }
+    errors = n4.validate_wire_plan(plan, design_2part())
+    assert any("不是正交导线" in error for error in errors)
+    assert any("NOPE" in error for error in errors)
+
+
+def test_validate_wire_plan_rejects_zero_length_segment() -> None:
+    plan = {"wires": [{"net": "VIN", "points": [[180, 400], [180, 400]]}]}
+    errors = n4.validate_wire_plan(plan, design_2part())
+    assert any("长度为零" in error for error in errors)
+
+
+def test_validate_wire_plan_accepts_flags_and_ports() -> None:
+    assert n4.validate_wire_plan(WIRE_OK, design_2part()) == []
+
+
+def test_compare_netlist_catches_uncovered_pin() -> None:
+    plan = {
+        "wires": [{"net": "VIN", "points": [[180, 400], [280, 500]]}],
+        "flags": [],
+    }
+    errors = n4.compare_netlist(design_2part(), plan, geometry_for_wire())
+    assert any("C1.2" in error for error in errors)
+    assert any("R1.2" in error for error in errors)
+
+
+def test_compare_netlist_ok() -> None:
+    assert n4.compare_netlist(design_2part(), WIRE_OK, geometry_for_wire()) == []
+
+
+def test_find_pin_collisions_detects_wire_through_other_net_pin() -> None:
+    geometry = geometry_for_wire()
+    # C1.2 (GND) 在 (220,400)，让 VIN 导线从它上面经过
+    plan = {
+        "wires": [
+            {"net": "VIN", "points": [[180, 400], [180, 500], [240, 500], [240, 400]]}
+        ]
+    }
+    errors = n4.find_pin_collisions(design_2part(), plan, geometry)
+    # 该路径不经过 GND 引脚；换一条会经过的
+    assert errors == []
+    bad = {"wires": [{"net": "VIN", "points": [[180, 400], [220, 400], [220, 500]]}]}
+    errors = n4.find_pin_collisions(design_2part(), bad, geometry)
+    assert any("C1.2" in error for error in errors)
+
+
+def test_find_pin_collisions_ignores_same_net_pins() -> None:
+    geometry = geometry_for_wire()
+    plan = {"wires": [{"net": "VIN", "points": [[180, 400], [280, 500]]}]}
+    # 斜线不是本函数的职责；同网引脚不应报碰撞
+    assert n4.find_pin_collisions(design_2part(), plan, geometry) == []
+
+
+def test_merge_placement_does_not_mutate_input() -> None:
+    design = design_2part()
+    merged = n4.merge_placement(design, PLACE_OK)
+    assert "sch" not in design
+    assert merged["sch"]["place"]["C1"] == [200, 400, 0]
+    assert merged["sch"]["frames"]["1"] == [100, 300, 400, 600]
+
+
+def test_merge_wiring_keeps_place_and_frames() -> None:
+    placed = n4.merge_placement(design_2part(), PLACE_OK)
+    merged = n4.merge_wiring(placed, WIRE_OK)
+    assert merged["sch"]["place"] == PLACE_OK["place"]
+    assert merged["sch"]["frames"] == PLACE_OK["frames"]
+    assert len(merged["sch"]["wires"]) == 2
+    assert merged["sch"]["flags"] == WIRE_OK["flags"]
+
+
+# ---------------------------------------------------------------------------
+# 输入硬门
+# ---------------------------------------------------------------------------
+def test_draw_rejects_multi_sheet_input(tmp_path: Path) -> None:
+    design = design_2part()
+    design["sheets"] = 2
+    state, _, _ = make_inputs(tmp_path, design)
+    result = n4.draw(state, runner=FakeRunner([], []))
+    assert result["status"] == "failed"
+    assert "单页" in result["error"]
+
+
+def test_draw_rejects_geometry_input(tmp_path: Path) -> None:
+    design = design_2part()
+    design["sch"] = {"place": {}}
+    state, _, _ = make_inputs(tmp_path, design)
+    result = n4.draw(state, runner=FakeRunner([], []))
+    assert result["status"] == "failed"
+    assert "几何字段" in result["error"]
+
+
+def test_draw_reports_missing_design(tmp_path: Path) -> None:
+    result = n4.draw(
+        {"lcsc": "C9999999", "design_path": str(tmp_path / "nope" / "design.json")},
+        runner=FakeRunner([], []),
+    )
+    assert result["status"] == "failed"
+    assert "找不到" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# 完整流程（真实 build.js，离线）
+# ---------------------------------------------------------------------------
+@REAL_BUILD
+def test_draw_success_with_real_build(tmp_path: Path) -> None:
+    state, design_path, out_dir = make_inputs(tmp_path)
+    source = json.loads(design_path.read_text(encoding="utf-8"))
+    runner = FakeRunner([PLACE_OK], [WIRE_OK])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "ok", result.get("error")
+    final = json.loads((out_dir / "design.json").read_text(encoding="utf-8"))
+    assert final["parts"] == source["parts"]
+    assert final["blocks"] == source["blocks"]
+    assert "sch" in final
+    assert "pcb" not in final and "board" not in final
+    assert final["sch"]["place"] == PLACE_OK["place"]
+    assert final["sch"]["frames"] == PLACE_OK["frames"]
+    assert len(final["sch"]["wires"]) == 2
+    assert (out_dir / "geometry_placed.json").is_file()
+    assert (out_dir / "geometry_report.json").is_file()
+    report = json.loads(
+        (out_dir / "geometry_report.json").read_text(encoding="utf-8")
+    )
+    assert report["status"] == "ok"
+    assert report["attempts"] == {"place": 1, "wire": 1}
+    assert report["lint"]["score"] == 100
+    # 第一轮提示词拿到局部坐标，第二轮提示词拿到 sheetAt
+    assert "pins[].at" in runner.place_calls[0]
+    assert "[180, 400]" in runner.wire_calls[0]
+
+
+@REAL_BUILD
+def test_draw_retries_wire_with_error_feedback(tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+    bad = {
+        "wires": [
+            {"net": "VIN", "points": [[180, 400], [180, 510], [280, 510]]},
+            {"net": "GND", "points": [[220, 400], [220, 540], [320, 540]]},
+        ]
+    }
+    runner = FakeRunner([PLACE_OK], [bad, WIRE_OK])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "ok", result.get("error")
+    assert result["geometry_report"]["attempts"]["wire"] == 2
+    assert len(runner.wire_calls) == 2
+    assert "上一次输出没有通过校验" in runner.wire_calls[1]
+    assert (out_dir / "design.json").is_file()
+
+
+@REAL_BUILD
+def test_draw_retries_place_with_error_feedback(tmp_path: Path) -> None:
+    state, _, _ = make_inputs(tmp_path)
+    bad = {
+        "place": {"C1": [200, 400, 0]},
+        "frames": {"1": [100, 300, 400, 600]},
+    }
+    runner = FakeRunner([bad, PLACE_OK], [WIRE_OK])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "ok", result.get("error")
+    assert result["geometry_report"]["attempts"]["place"] == 2
+    assert len(runner.place_calls) == 2
+    assert "place 缺少器件：R1" in runner.place_calls[1]
+
+
+@REAL_BUILD
+def test_draw_gives_up_after_three_bad_wiring_plans(tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+    bad = {
+        "wires": [
+            {"net": "VIN", "points": [[180, 400], [180, 510], [280, 510]]},
+            {"net": "GND", "points": [[220, 400], [220, 540], [320, 540]]},
+        ]
+    }
+    runner = FakeRunner([PLACE_OK], [bad, bad, bad])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "needs_human"
+    assert result["geometry_report"]["attempts"]["wire"] == 3
+    assert (out_dir / "design.incomplete.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# profile
+# ---------------------------------------------------------------------------
+def test_node4_profile_is_read_only_and_can_read_images() -> None:
+    root = Path(__file__).resolve().parents[1] / "dsh" / "profiles" / "node4"
+    patch = (root / "cordis.patch.yml").read_text(encoding="utf-8")
+    package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    assert package["name"] == "dsh-profile-node4"
+    for tool in ("persistent-pwsh", "persistent-bash", "terminal-pwsh", "terminal-bash"):
+        assert f"- id: {tool}\n  disabled: true" in patch
+    assert "read: true" in patch
+    assert "readImage: true" in patch
+    assert "write: false" in patch
+    assert "edit: false" in patch
+    assert "mode: read-only" in patch
+    assert "workspaceRoot: !!js process.cwd()" in patch
