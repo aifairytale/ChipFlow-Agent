@@ -261,6 +261,23 @@ def test_merge_wiring_keeps_place_and_frames() -> None:
     assert merged["sch"]["flags"] == WIRE_OK["flags"]
 
 
+def test_merge_wiring_applies_l013_label_visibility() -> None:
+    """L013：有电源符号的网络隐藏标签，没有电源符号的网络必须显示标签。"""
+    placed = n4.merge_placement(design_2part(), PLACE_OK)
+    plan = {
+        "wires": [
+            {"net": "VIN", "points": [[180, 400], [180, 500], [280, 500]], "label": True},
+            {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]], "label": False},
+        ],
+        "flags": [{"net": "VIN", "at": [180, 400], "kind": "up"}],
+        "ports": [],
+    }
+    merged = n4.merge_wiring(placed, plan)
+    labels = {wire["net"]: wire["label"] for wire in merged["sch"]["wires"]}
+    assert labels["VIN"] is False
+    assert labels["GND"] is True
+
+
 # ---------------------------------------------------------------------------
 # 输入硬门
 # ---------------------------------------------------------------------------
