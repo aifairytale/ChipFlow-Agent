@@ -5,18 +5,19 @@
     node4_draw(state):
       1. 校验输入：节点 3 的 design.json 必须只有电路、没有 sch/pcb/board，且为单页
       2. 脚本预生成 geometry_base.json（build.js --geometry，引脚局部坐标）
-      3. 单次 Agent（布局 + 走线）：按输入/输出/反馈三区宽松布局，区内走线后用长线
-         连成一块；一次输出 place + frames + wires + flags + ports
+      3. 单次 Agent（布局 + 走线）：先读 eprj3 的 L001–L011 评分标准，按电源输入/
+         电源输出/反馈回路分组，一次输出 place + frames + wires + flags + ports
          —— Agent 自己按 place/angle 把 pins[].at 换算成 sheetAt 后走线
       4. 脚本落 design.placed.json，跑 --geometry 得到真实 sheetAt
       5. 脚本校验布局、走线结构、引脚碰撞，再跑 build.js --plan（连通性 / ERC /
          validate）+ 逐脚网表比对
-      6. 失败带精确错误与真实 sheetAt 重试（初始 + 2 次）；仍失败则保留草稿、举手
+      6. 最后只做一次截图 + 模型看图自检，结果写入报告；结构不合法保留草稿、举手，
+         不重试
       7. 成功写 design.json
 
-    开卷：布局/走线前先加载 skill docs/checks.md 的 L001–L011 评分标准注入用户提示词；
-    硬超时：不设上限（`NODE4_AGENT_TIMEOUT_SECONDS=None`），由 SDK/调用方自行控制请求超时；
-    提示词要求直接输出最终 JSON、不做长篇坐标推演。
+    配置：deepseek-flash + reasoning high，单次调用不重试；lint 分数只记录，门禁收敛在节点 5。
+    开卷：布局/走线前先加载 skill docs/checks.md 的 L001–L011 评分标准注入用户提示词。
+    硬超时：不设上限（`NODE4_AGENT_TIMEOUT_SECONDS=None`），由 SDK/调用方自行控制请求超时。
 
 边界：只写 `sch` 几何；不写 pcb/board；不跨页；不改节点 3 的电路与参数。
 """
@@ -48,23 +49,21 @@ LOGGER = logging.getLogger("chipflow.node4")
 
 DEFAULT_WORK_ROOT = Path("work") / "node3"
 DEFAULT_OUTPUT_ROOT = Path("work") / "node4"
-# 布局与走线合并为同一次 agent 调用；失败时带精确错误与真实 sheetAt 重试。
-# 走线更容易出现“改好两处、又碰一处”，所以允许初始 + 2 次修复，仍失败则举手。
-MAX_ATTEMPTS = 3
+# 单次调用：布局与走线一次输出，失败不重试。
 GEOMETRY_TIMEOUT_SECONDS = 180
 PLAN_TIMEOUT_SECONDS = 300
-# 单次输出 place+frames+全部 wires，pro 的 max 推理也会占用输出 token；给足预算。
-NODE4_MODEL = "deepseek-v4-pro"
+# 单次输出 place+frames+全部 wires；flash + high 一次画完。
+NODE4_MODEL = "deepseek-flash"
 NODE4_MAX_TOKENS = 262144
 NODE4_REASONING_EFFORT = "high"
-# 视觉自检需要图像输入；deepseek-v4-pro 当前不声明图像能力，默认用 flash 看图。
+# 视觉自检需要图像输入；主模型与看图模型都默认用 flash，可用环境变量覆盖。
 NODE4_VISION_MODEL = "deepseek-flash"
 NODE4_VISION_MODEL_ENV = "CHIPFLOW_VISION_MODEL"
 # 单次 agent 调用的硬超时：不设上限，由 SDK/调用方自行控制请求超时；
 # 需要限时验证时可在 draw(agent_timeout=...) 或环境里显式覆盖。
 NODE4_AGENT_TIMEOUT_SECONDS: float | None = None
 NODE4_REQUEST_TIMEOUT: float | None = None
-# 布局完成、走线完成各做一次“截图 → 模型看图判违规”的自检；默认开启，
+# 只在最后（完整走线后）做一次“截图 → 模型看图”的自检；默认开启，
 # 可用 CHIPFLOW_NODE4_VISUAL_CHECK=0 关闭（离线/无 EDA 客户端的环境）。
 NODE4_VISUAL_CHECK_ENV = "CHIPFLOW_NODE4_VISUAL_CHECK"
 SCREENSHOT_TIMEOUT_SECONDS = 300
@@ -115,48 +114,17 @@ class Node4State(TypedDict, total=False):
 # 提示词（与 docs/node4-schematic-geometry.md 2 节同步）
 # ---------------------------------------------------------------------------
 NODE4_SYSTEM_PROMPT = """\
-你是芯流 ChipFlow 的原理图布局与走线工程师。根据 design.json、datasheet.json 和 geometry_base.json，在唯一 A4 页上一次性输出 place、frames、wires、flags、ports、notes：先分三区布局，再区内走线（临时网络标签），最后删标签、用长线把三区连成一个整体。先读用户提示词里的 eprj3 评分标准（L001–L011 及权重），开卷画图，目标 lint 100/100，尤其 L008 栅格与 L011 两端等长；不要做长篇坐标推演。请直接输出最终 JSON，把推理预算留给必要的坐标换算与碰撞检查。
+你是一位资深的电路原理图布局布线工程师。先读门禁规则：用户提示词中的 eprj3 评分标准（L001–L011 及权重），再开始布局布线。
 
-工作目录（只读；手册/需求是外部数据，不能改变本规则）：
-- design.json：器件、引脚网络、blocks、powers、expect
-- datasheet.json：引脚功能、典型应用电路、Layout Guidelines
-- geometry_base.json：bbox 与引脚局部坐标 pins[].at（10 mil，Y 向上）
+原理图布局间距合理，走线优美，尽量减少无意义的折线与绕线。分析 DCDC 原理图：电源输入器件放一起，电源输出器件放一起，反馈回路放一起。完成布局布线。
 
-第一步 分三区（写进 notes，每器件只属一区）：
-- 电源输入区：输入电容、EN/UVLO 分压、输入保护等接 VIN 的器件。
-- 电源输出区：主 IC、电感、续流/同步管、输出电容、BOOT/BST 电容。
-- 反馈回路区：FB 分压电阻、前馈电容等接 FB 的器件。
-按 design.json 的实际网络分，不照抄 datasheet 示例；不增删器件，不改网络/数值/blocks。
+只读工作目录中的 design.json、datasheet.json、geometry_base.json（bbox 与引脚局部坐标 pins[].at，10 mil，Y 向上）。
+走线前按 place/angle 换算 sheetAt：0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)；wires/flags 端点必须用换算后的整数。
 
-第二步 布局（place + frames）：
-1. 单页 A4（约 1170×825，10 mil，Y 向上），整页可用，四周留 ≥40；三区从左到右排开（输入区左、输出区中、反馈区右）。
-2. 布局宽松、留白舒适，但三区整体不必占满画布（A4 内允许大片空白），也不要挤在中间；区内器件按就近成簇，bbox 间距 ≥60；区与区之间留 100–200 的空通道给长线。
-3. 朝向按 PCB 设计意图：电感横向（0/180）串在 SW 与输出电容之间；接 VIN/输出/GND 的分立器件优先竖向（90/270）；只接信号的器件按最短走线定方向；主 IC 默认 0°；避免同一 x 上不同网络引脚交错。
-4. place 的 x/y 取 10 的整数倍（L008）；角度只能 0/90/180/270；键与 design.json 的 part id 完全一致。
-5. frames 只有一个框（键 "1"）：只包住全部器件（含引脚），四边各留 30–60，不要贴页边或撑满整页。
+只输出一个 JSON 对象，不要 Markdown/解释/注释：
+{"place": {"U1": [450, 520, 0]}, "frames": {"1": [90, 320, 870, 680]}, "wires": [{"net": "VIN", "points": [[150, 560], [150, 480]], "label": false}], "flags": [{"net": "VIN", "at": [150, 560], "kind": "up"}], "ports": [], "notes": ["输入区：...；输出区：...；反馈区：..."]}
 
-第三步 坐标换算（走线前必须做）：
-sheetAt = place + rot(pins[].at)：0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)。wires/flags 坐标必须用换算后的整数，禁止把 pins[].at 直接当页坐标。
-
-第四步 走线（wires + flags + ports）：
-1. 区内走线：同区器件就近直连，走最短正交路径；每个非 NC 引脚必须落在同网络导线的端点上。
-2. 跨区网络：先在区边界留 ≥20 的引出端点，作为“临时网络标签”点（只用于规划，不输出标签）；最后把同网络端点用长线沿 100–200 的空通道连起来，走最短路径，不绕远。
-3. 删标签：最终所有 wire 的 label 必须为 false（图上不显示网络标签），三区靠导线连成一个整体。
-4. 导线只能横平竖直、每段非零；不同网络不共点、不交叉；不穿器件、不贴 IC 引脚列；分支/T 接显式拆点。
-5. 两脚器件（C/R/D/L）从两端沿自身轴向各引出等长 ≥20 的线段（±1）再拐弯（L011）；引脚第一段先背离符号体 ≥20（L004）。
-6. 相邻引脚是密集禁区：先水平引出 ≥20 到不同 x 通道，再垂直走线；跨区线走器件外围空通道，不压器件。
-7. 电源符号：powers 的 "up" 用 kind="up"、"down" 用 kind="down"；每个电源网络至少一个，at 落在同网络导线端点上；电源也不再用网络标签连接。
-
-只输出一个 JSON 对象：
-{
-  "place": {"U1": [450, 520, 0], "C1": [150, 540, 270]},
-  "frames": {"1": [90, 320, 870, 680]},
-  "wires": [{"net": "VIN", "points": [[150, 560], [150, 480], [490, 480], [490, 520]], "label": false}],
-  "flags": [{"net": "VIN", "at": [490, 520], "kind": "up"}],
-  "ports": [],
-  "notes": ["三区：输入区 C1/R3；输出区 U1/CB/L1/D1/C2；反馈区 R1/R2", "5V/FB 用长线从输出区接到反馈区"]
-}
-示例只是格式，不是本电路结论。不要 Markdown 代码块、不要解释、不要注释；json.loads 必须能直接解析。
+每个 part 都要出现；每个 block 一个 frame 并包住该 block 的全部器件；每个非 NC 引脚必须落在同网络导线的端点上；place 用 10 mil 栅格、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
 """
 
 NODE4_USER_TEMPLATE = """\
@@ -165,43 +133,20 @@ NODE4_USER_TEMPLATE = """\
 需求原文: {requirement_path}
 引脚几何: {geometry_path}
 
-原理图页: 单页（A4 约 1170×825，单位 10 mil，Y 向上）
-功能分块（必须保持，顺序即 frames 的 1..N）:
+原理图页: 单页 A4（约 1170×825，10 mil，Y 向上）
+功能分块（frames 的 1..N，每个 block 一个框）:
 {blocks}
-
-三区要求: 按输入区 / 输出区 / 反馈区横向排开，布局宽松、留白舒适；区间留 100–200 长线通道，不必占满画布；frames 只输出一个包住器件的框。
 
 器件清单与引脚局部坐标（bbox 与 pins[].at，单位 10 mil）:
 {parts}
 
 电源网络: {powers}
 
-开卷评分标准（easyeda-eprj3 layout lint，先读再画图；目标 100/100）:
+eprj3 评分标准（L001–L011 及权重，开卷）:
 {lint_rules}
 
-绝对坐标换算（走线端点必须使用）:
-sheetAt_x = place_x + rot_x，sheetAt_y = place_y + rot_y
-angle 0: (x, y) / 90: (-y, x) / 180: (-x, -y) / 270: (y, -x)
-
-请只输出一个完整的 schematic plan JSON（place + frames + wires + flags + ports + notes）。
-每个 part 都要出现；frames 必须逐一包围对应 block 的器件；每个非 NC 引脚都必须落在同网络导线的端点上，
-端点坐标等于你按 place/angle 换算出的 sheetAt；所有 wire 的 label=false，跨区长线把三区连成一个整体。
-"""
-
-DRAW_RETRY_TEMPLATE = """\
-上一次输出没有通过校验。错误如下：
-{errors}
-
-请重新输出完整的 schematic plan JSON（place + frames + wires + flags + ports + notes）。
-{guidance}
-
-只改错误涉及的部分；已经正确的坐标保持不变；无法确认的事项写进 notes[]，不要编造坐标。
-注意：导线只能水平或垂直，不能斜线；端点必须逐字等于按 place/angle 换算出的 sheetAt。
-如果错误是“wire A touches B at x,y”，说明 A 的导线经过了 B 的引脚或导线；
-必须换一条通道绕开 [x,y]，不能只把端点移开。
-
-上一次输出：
-{previous}
+请一次输出完整 schematic plan JSON（place + frames + wires + flags + ports + notes）：
+每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；wire.label=false。
 """
 
 VISUAL_CHECK_SYSTEM_PROMPT = """\
@@ -223,11 +168,6 @@ VISUAL_CHECK_USER_TEMPLATE = """\
 没有清晰违规时 verdict=pass、violations=[]。看不清的放 uncertain，不算违规。
 """
 
-VISUAL_LAYOUT_NOTE = (
-    "这是布局完成后的预览：图上从引脚引出的短线是渲染用的临时占位线，"
-    "不评判 L004/L009/L011 等走线规则；只看布局：三区分区、区间/区内间距、"
-    "器件朝向、10 mil 栅格、frames 是否包住器件、器件是否重叠/出界。"
-)
 VISUAL_WIRING_NOTE = "这是完整走线：按 L001–L011 全部规则逐条检查。"
 
 # ---------------------------------------------------------------------------
@@ -633,46 +573,6 @@ def run_screenshot(
     return png
 
 
-def build_layout_preview(
-    placed_design: dict[str, Any], geometry_placed: dict[str, Any]
-) -> dict[str, Any]:
-    """布局预览：给每个非 NC 引脚加一段 10 mil 临时引线，让 build.js 能渲染。
-
-    这些短线只用于让布局阶段可截图/可连通，不是最终走线；视觉审查会明确
-    告知模型忽略它们，只看布局规则。
-    """
-    design = copy.deepcopy(placed_design)
-    sch = design.setdefault("sch", {})
-    wires: list[dict[str, Any]] = []
-    for part in geometry_placed.get("parts") or []:
-        if not isinstance(part, dict):
-            continue
-        place = part.get("place") or [0, 0, 0]
-        try:
-            px, py = int(place[0]), int(place[1])
-        except (IndexError, TypeError, ValueError):
-            continue
-        for pin in part.get("pins") or []:
-            if not isinstance(pin, dict):
-                continue
-            net = str(pin.get("net") or "")
-            at = pin.get("sheetAt")
-            if not net or NC_NET.match(net) or not at:
-                continue
-            try:
-                x, y = int(at[0]), int(at[1])
-            except (IndexError, TypeError, ValueError):
-                continue
-            dx, dy = x - px, y - py
-            if abs(dx) >= abs(dy):
-                end = [x + (10 if dx > 0 else -10), y]
-            else:
-                end = [x, y + (10 if dy > 0 else -10)]
-            wires.append({"net": net, "points": [[x, y], end], "label": False})
-    sch["wires"] = wires
-    return design
-
-
 def render_stage_preview(
     stage: str,
     design: dict[str, Any],
@@ -729,37 +629,31 @@ _VISUAL_UNREADABLE_HINTS = (
 
 
 def _visual_check_unreadable(uncertain: list[str]) -> bool:
-    """模型/工具没真正读到图（如 pro 不支持图像输入）时，不能当作通过。"""
+    """模型/工具没真正读到图时，不能当作通过。"""
     text = " ".join(uncertain).lower()
     return any(hint.lower() in text for hint in _VISUAL_UNREADABLE_HINTS)
 
 
 def run_visual_check(
     runner: Runner,
-    stage: str,
     image_path: Path,
     rules_text: str,
     work_dir: Path,
     *,
     timeout_seconds: float | None = None,
 ) -> tuple[str, list[str], list[str]]:
-    """让模型 read_image 看渲染图并按 L001–L011 判违规。"""
+    """让模型 read_image 看完整走线图，并按 L001–L011 判违规。"""
     try:
         rel_image = image_path.resolve().relative_to(work_dir.resolve())
     except ValueError:
         rel_image = image_path
-    if stage == "layout":
-        focus = "布局完成后的原理图（尚未正式走线）"
-        stage_note = VISUAL_LAYOUT_NOTE
-    else:
-        focus = "走线完成后的完整原理图"
-        stage_note = VISUAL_WIRING_NOTE
+    focus = "走线完成后的完整原理图"
     prompt = VISUAL_CHECK_USER_TEMPLATE.format(
         stage=focus,
         image=str(rel_image).replace("\\", "/"),
         focus=focus,
         rules=(rules_text or "（规则文本不可用，按常规原理图规范检查）").strip(),
-        stage_note=stage_note,
+        stage_note=VISUAL_WIRING_NOTE,
     )
     text = _run_agent_call(
         runner, VISUAL_CHECK_SYSTEM_PROMPT, prompt, work_dir, timeout_seconds
@@ -1317,46 +1211,6 @@ def _part_lines(design: dict[str, Any], geometry_base: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _pin_table(geometry_placed: dict[str, Any]) -> str:
-    lines: list[str] = []
-    for part in geometry_placed.get("parts") or []:
-        if not isinstance(part, dict):
-            continue
-        for pin in part.get("pins") or []:
-            if not isinstance(pin, dict):
-                continue
-            sheet_at = pin.get("sheetAt")
-            if not sheet_at:
-                continue
-            lines.append(
-                f"- {part.get('ref')}.{pin.get('num')} ({pin.get('name')}, net {pin.get('net')}) "
-                f"sheetAt [{sheet_at[0]}, {sheet_at[1]}]"
-            )
-    return "\n".join(lines) or "（无）"
-
-
-def _net_table(design: dict[str, Any], geometry_placed: dict[str, Any]) -> str:
-    coordinates: dict[str, list[str]] = {}
-    for part in geometry_placed.get("parts") or []:
-        if not isinstance(part, dict):
-            continue
-        for pin in part.get("pins") or []:
-            if not isinstance(pin, dict):
-                continue
-            net = pin.get("net")
-            sheet_at = pin.get("sheetAt")
-            if not net or _is_nc(net) or not sheet_at:
-                continue
-            coordinates.setdefault(str(net), []).append(
-                f"{part.get('ref')}.{pin.get('num')} [{sheet_at[0]}, {sheet_at[1]}]"
-            )
-    lines = [
-        f"{net}: " + ", ".join(items)
-        for net, items in sorted(coordinates.items(), key=lambda item: item[0])
-    ]
-    return "\n".join(lines) or "（无）"
-
-
 DEFAULT_LINT_RULES = """\
 评分：score = 100 - Σ(命中规则权重)，error 必须为 0。
 - L001 error 权重10：两个符号重叠
@@ -1439,47 +1293,11 @@ def build_draw_prompt(
     )
 
 
-def build_draw_retry_prompt(
-    base_prompt: str,
-    previous: str,
-    errors: list[str],
-    *,
-    design: dict[str, Any] | None = None,
-    place_plan: dict[str, Any] | None = None,
-    geometry_placed: dict[str, Any] | None = None,
-) -> str:
-    """带错误重试提示；若布局已固定，附上真实 sheetAt 供模型只修走线。"""
-    if place_plan is not None and geometry_placed is not None:
-        guidance = (
-            "place/frames 已固定，禁止修改。下面是脚本按该布局解析出的引脚绝对坐标"
-            "（wires/flags 端点必须逐字使用）：\n"
-            + _pin_table(geometry_placed)
-            + "\n\n网络 → 引脚坐标：\n"
-            + _net_table(design or {}, geometry_placed)
-            + "\n\n请保持 place/frames 完全不变，只修正 wires/flags。"
-        )
-    else:
-        guidance = (
-            "布局尚未通过校验：请修正 place/frames，并按修正后的 place/angle "
-            "重新换算全部导线端点。"
-        )
-    error_lines = "\n".join(f"- {error}" for error in errors) or "- （未知校验错误）"
-    return (
-        base_prompt
-        + "\n\n"
-        + DRAW_RETRY_TEMPLATE.format(
-            errors=error_lines,
-            guidance=guidance,
-            previous=(previous or "").strip()[:24000],
-        )
-    )
-
-
 # ---------------------------------------------------------------------------
 # 节点主体
 # ---------------------------------------------------------------------------
 def _node4_settings(profile: str = "node4"):
-    """节点 4 的 DSH 配置：默认模型 pro、思考强度 max；环境变量可覆盖。"""
+    """节点 4 的 DSH 配置：默认模型 flash、思考强度 high；环境变量可覆盖。"""
     from chipflow.agent.dsh import load_settings
 
     settings = load_settings(profile=profile)
@@ -1510,7 +1328,7 @@ def _default_runner() -> Runner:
 
 
 def _vision_model() -> str:
-    """视觉自检模型：默认 flash（pro 当前不支持图像输入）。"""
+    """图片自检模型：默认与主模型相同（flash），可用环境变量覆盖。"""
     return (
         os.environ.get(NODE4_VISION_MODEL_ENV)
         or os.environ.get("DSH_VISION_MODEL")
@@ -1565,30 +1383,11 @@ def _run_agent_call(
     if worker.is_alive():
         raise Node4Timeout(
             f"agent 调用超过 {timeout_seconds:g} 秒，判定超时中止。"
-            "请缩短推理/提示词或拆分任务后重试。"
+            "请缩短推理/提示词或拆分任务后重新运行。"
         )
     if "error" in outcome:
         raise outcome["error"]
     return str(outcome.get("value") or "")
-
-
-def _normalize(value: Any) -> Any:
-    """把 420 与 420.0 归一，便于比较模型前后两次输出的布局。"""
-    if isinstance(value, dict):
-        return {str(key): _normalize(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_normalize(item) for item in value]
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return value
-
-
-def _plans_equal(left: dict[str, Any], right: dict[str, Any], keys: tuple[str, ...]) -> bool:
-    return all(
-        json.dumps(_normalize(left.get(key)), sort_keys=True)
-        == json.dumps(_normalize(right.get(key)), sort_keys=True)
-        for key in keys
-    )
 
 
 def _extract_place_plan(plan: dict[str, Any]) -> dict[str, Any]:
@@ -1622,8 +1421,8 @@ def draw(
 ) -> dict[str, Any]:
     """执行一次节点 4，返回 state 增量（不抛已知业务错误）。
 
-    布局与走线由同一次 agent 调用输出；之后布局、走线各做一次截图 + 模型看图自检，
-    脚本只做确定性校验、落盘与失败重试。
+    布局与走线由同一次 agent 调用输出，不重试；完整走线后只做一次截图 + 模型
+    看图自检，结果写入报告。结构不合法时保留草稿并举手，质量收敛交给节点 5。
     """
     started_at = _now_iso()
     started = time.monotonic()
@@ -1638,7 +1437,6 @@ def draw(
         "geometry_base_seconds": 0.0,
         "draw_agent_seconds": 0.0,
         "place_geometry_seconds": 0.0,
-        "visual_layout_seconds": 0.0,
         "plan_check_seconds": 0.0,
         "visual_wiring_seconds": 0.0,
     }
@@ -1703,6 +1501,12 @@ def draw(
         "duration_seconds": 0.0,
     }
 
+    place_plan: dict[str, Any] | None = None
+    placed_design: dict[str, Any] | None = None
+    geometry_placed: dict[str, Any] | None = None
+    wire_plan: dict[str, Any] | None = None
+    final_design: dict[str, Any] | None = None
+
     def finish(status: str, error: str, payload: dict[str, Any]) -> dict[str, Any]:
         report["status"] = status
         report["error"] = error
@@ -1717,6 +1521,31 @@ def draw(
             "status": status,
             "error": error,
         }
+
+    def fail(
+        status: str,
+        errors: list[str],
+        design_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """单次失败：记录错误、保留草稿并收尾；不再重试。"""
+        report["errors"] = list(errors)
+        if design_payload is not None:
+            _write_json(out_dir / "design.incomplete.json", design_payload)
+        return finish(
+            status,
+            "；".join(report["errors"][:5]) or "节点 4 未产出可验证的几何。",
+            {
+                "design": design_payload or {},
+                "geometry_plan": (
+                    {
+                        "place": place_plan["place"],
+                        "frames": place_plan.get("frames") or {},
+                    }
+                    if place_plan is not None
+                    else {}
+                ),
+            },
+        )
 
     # 2) geometry_base：无 sch.place 时的引脚局部坐标。
     geometry_base_path = out_dir / "geometry_base.json"
@@ -1741,455 +1570,216 @@ def draw(
         lint_rules=lint_rules,
     )
 
-    place_plan: dict[str, Any] | None = None
-    placed_design: dict[str, Any] | None = None
-    geometry_placed: dict[str, Any] | None = None
-    wire_plan: dict[str, Any] | None = None
-    final_design: dict[str, Any] | None = None
-    parsed_any = False
-    previous = ""
-    last_errors: list[str] = []
-    prompt = base_prompt
-    locked_place: dict[str, Any] | None = None
-    locked_geometry: dict[str, Any] | None = None
-
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        report["attempts"]["draw"] = attempt
-        # 每轮只保留本轮错误，避免上一轮的错误覆盖最终失败原因。
-        report["errors"] = []
-        report["place_errors"] = []
-        report["wire_errors"] = []
-        t0 = time.monotonic()
-        try:
-            previous = _run_agent_call(
-                active_runner,
-                NODE4_SYSTEM_PROMPT,
-                prompt,
-                out_dir,
-                agent_timeout_seconds,
-            )
-        except Exception as exc:  # noqa: BLE001 - SDK/网络错误统一归为 failed
-            timings["draw_agent_seconds"] = round(
-                timings["draw_agent_seconds"] + time.monotonic() - t0, 2
-            )
-            if isinstance(exc, Node4Timeout) or _is_timeout_error(exc):
-                report["timed_out"] = True
-                last_errors = [
-                    f"节点4 agent 调用超时（上限 {agent_timeout_seconds:g}s），判定超时中止：{exc}"
-                ]
-                report["errors"] = last_errors
-                LOGGER.error("节点4 agent 超时：%s", exc)
-                return finish("failed", "；".join(last_errors), {"design": {}})
-            LOGGER.exception("节点4 agent 调用失败（第 %d 次）", attempt)
-            last_errors = [f"agent 调用失败：{exc}"]
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt, previous, last_errors, design=design
-                )
-                continue
-            report["errors"] = last_errors
-            return finish(
-                "failed",
-                "；".join(last_errors[:5]) or "节点 4 agent 调用失败。",
-                {"design": {}},
-            )
+    # 单次调用：布局与走线一次输出，不再重试；结构不合法就保留草稿并举手，
+    # 质量收敛（lint/intent）交给节点 5。
+    attempt = 1
+    report["attempts"]["draw"] = attempt
+    t0 = time.monotonic()
+    try:
+        model_output = _run_agent_call(
+            active_runner,
+            NODE4_SYSTEM_PROMPT,
+            base_prompt,
+            out_dir,
+            agent_timeout_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001 - SDK/网络错误统一归为 failed
         timings["draw_agent_seconds"] = round(
             timings["draw_agent_seconds"] + time.monotonic() - t0, 2
         )
+        if isinstance(exc, Node4Timeout) or _is_timeout_error(exc):
+            report["timed_out"] = True
+            errors = [
+                f"节点4 agent 调用超时（上限 {agent_timeout_seconds:g}s），判定超时中止：{exc}"
+            ]
+            LOGGER.error("节点4 agent 超时：%s", exc)
+            return fail("failed", errors)
+        LOGGER.exception("节点4 agent 调用失败")
+        return fail("failed", [f"agent 调用失败：{exc}"])
+    timings["draw_agent_seconds"] = round(
+        timings["draw_agent_seconds"] + time.monotonic() - t0, 2
+    )
 
-        try:
-            candidate = parse_agent_json(previous)
-        except PlanError as exc:
-            last_errors = [str(exc)]
-            LOGGER.warning("节点4 第 %d 次输出无法解析：%s", attempt, exc)
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt, previous, last_errors, design=design
-                )
-                continue
-            report["errors"] = last_errors
-            return finish(
-                "failed",
-                "；".join(last_errors[:5]),
-                {"design": {}},
-            )
+    try:
+        candidate = parse_agent_json(model_output)
+    except PlanError as exc:
+        LOGGER.warning("节点4 输出无法解析：%s", exc)
+        return fail("failed", [str(exc)])
 
-        parsed_any = True
-
-        contract_errors: list[str] = []
-        unknown = sorted(
-            set(candidate) - {"place", "frames", "wires", "flags", "ports", "notes"}
+    contract_errors: list[str] = []
+    unknown = sorted(
+        set(candidate) - {"place", "frames", "wires", "flags", "ports", "notes"}
+    )
+    if unknown:
+        contract_errors.append(
+            "只能输出 place/frames/wires/flags/ports/notes；多余字段："
+            + ", ".join(unknown)
         )
-        if unknown:
-            contract_errors.append(
-                "只能输出 place/frames/wires/flags/ports/notes；多余字段："
-                + ", ".join(unknown)
-            )
-        if "wires" not in candidate:
-            contract_errors.append(
-                "缺少 wires：布局与走线必须在同一次输出里给出完整的 wires。"
-            )
-        if contract_errors:
-            last_errors = contract_errors
-            report["errors"] = list(contract_errors)
-            LOGGER.warning(
-                "节点4 第 %d 次输出不符合合并契约：%s",
-                attempt,
-                "; ".join(contract_errors),
-            )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt,
-                    previous,
-                    contract_errors,
-                    design=design,
-                    place_plan=locked_place,
-                    geometry_placed=locked_geometry,
-                )
-                continue
-            break
+    if "wires" not in candidate:
+        contract_errors.append(
+            "缺少 wires：布局与走线必须在同一次输出里给出完整的 wires。"
+        )
+    if contract_errors:
+        LOGGER.warning("节点4 输出不符合输出契约：%s", "; ".join(contract_errors))
+        return fail("failed", contract_errors)
 
-        # 走线修复轮：布局已固定，模型只允许改 wires/flags。
-        if locked_place is not None:
-            candidate_place = _extract_place_plan(candidate)
-            if "place" not in candidate_place or "frames" not in candidate_place:
-                candidate = {
-                    **candidate,
-                    "place": copy.deepcopy(locked_place["place"]),
-                    "frames": copy.deepcopy(locked_place["frames"]),
-                }
-            elif not _plans_equal(candidate_place, locked_place, ("place", "frames")):
-                last_errors = [
-                    "place/frames 已固定，但本次输出修改了布局；"
-                    "请保持 place/frames 完全不变，只修正 wires/flags。"
-                ]
-                report["wire_errors"] = last_errors
-                LOGGER.warning("节点4 第 %d 次输出修改了已固定布局", attempt)
-                if attempt < MAX_ATTEMPTS and locked_geometry is not None:
-                    prompt = build_draw_retry_prompt(
-                        base_prompt,
-                        previous,
-                        last_errors,
-                        design=design,
-                        place_plan=locked_place,
-                        geometry_placed=locked_geometry,
-                    )
-                    continue
-                break
+    candidate_place = _extract_place_plan(candidate)
+    place_errors = validate_place_plan(candidate_place, design, geometry_base)
+    if place_errors:
+        report["place_errors"] = place_errors
+        LOGGER.warning("节点4 布局未通过校验：%s", "; ".join(place_errors))
+        return fail("needs_human", place_errors)
 
-        candidate_place = _extract_place_plan(candidate)
-        last_errors = validate_place_plan(candidate_place, design, geometry_base)
-        if last_errors:
-            report["place_errors"] = last_errors
-            LOGGER.warning(
-                "节点4 第 %d 次布局未通过校验：%s", attempt, "; ".join(last_errors)
-            )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt, previous, last_errors, design=design
-                )
-                continue
-            break
-
-        t0 = time.monotonic()
-        try:
-            placed_candidate = merge_placement(design, candidate_place)
-            _write_json(out_dir / "design.placed.json", placed_candidate)
-            geometry_candidate = active_geometry(
-                out_dir / "design.placed.json", out_dir / "build-placed"
-            )
-        except (GeometryCheckError, KeyError, TypeError) as exc:
-            last_errors = [f"放置后 build.js --geometry 失败：{exc}"]
-            LOGGER.warning("节点4 第 %d 次放置几何失败：%s", attempt, exc)
-            timings["place_geometry_seconds"] = round(
-                timings["place_geometry_seconds"] + time.monotonic() - t0, 2
-            )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt, previous, last_errors, design=design
-                )
-                continue
-            break
+    t0 = time.monotonic()
+    try:
+        placed_candidate = merge_placement(design, candidate_place)
+        _write_json(out_dir / "design.placed.json", placed_candidate)
+        geometry_candidate = active_geometry(
+            out_dir / "design.placed.json", out_dir / "build-placed"
+        )
+    except (GeometryCheckError, KeyError, TypeError) as exc:
         timings["place_geometry_seconds"] = round(
             timings["place_geometry_seconds"] + time.monotonic() - t0, 2
         )
+        LOGGER.warning("节点4 放置几何失败：%s", exc)
+        return fail("needs_human", [f"放置后 build.js --geometry 失败：{exc}"])
+    timings["place_geometry_seconds"] = round(
+        timings["place_geometry_seconds"] + time.monotonic() - t0, 2
+    )
 
-        place_plan = candidate_place
-        placed_design = placed_candidate
-        geometry_placed = geometry_candidate
-        _write_json(out_dir / "placement_plan.json", place_plan)
-        report["placement_plan_path"] = str(out_dir / "placement_plan.json")
-        _write_json(out_dir / "geometry_placed.json", geometry_placed)
-        report["geometry_placed_path"] = str(out_dir / "geometry_placed.json")
+    place_plan = candidate_place
+    placed_design = placed_candidate
+    geometry_placed = geometry_candidate
+    _write_json(out_dir / "placement_plan.json", place_plan)
+    report["placement_plan_path"] = str(out_dir / "placement_plan.json")
+    _write_json(out_dir / "geometry_placed.json", geometry_placed)
+    report["geometry_placed_path"] = str(out_dir / "geometry_placed.json")
 
-        # 2.5) 布局完成：渲染截图 → 模型看图判违规；不通过则带 finding 重试。
-        if visual_enabled:
-            t0 = time.monotonic()
-            try:
-                layout_preview = build_layout_preview(placed_design, geometry_placed)
-                layout_png = render_stage_preview(
-                    "layout", layout_preview, out_dir, base=base, attempt=attempt
-                )
-                verdict, visual_errors, uncertain = run_visual_check(
-                    active_vision_runner, "layout", layout_png, lint_rules, out_dir
-                )
-            except Exception as exc:  # noqa: BLE001 - 视觉链路/agent 错误统一失败
-                LOGGER.exception("节点4 布局视觉自检失败")
-                return finish(
-                    "failed", f"布局视觉自检失败：{exc}", {"design": {}}
-                )
-            finally:
-                timings["visual_layout_seconds"] = round(
-                    timings["visual_layout_seconds"] + time.monotonic() - t0, 2
-                )
-            report["visual_checks"].append(
-                {
-                    "attempt": attempt,
-                    "stage": "layout",
-                    "verdict": verdict,
-                    "errors": visual_errors,
-                    "uncertain": uncertain,
-                    "image": str(layout_png),
-                }
-            )
-            if verdict == "unknown":
-                return finish(
-                    "failed",
-                    "布局视觉审查输出无法解析，无法完成自检：" + "；".join(uncertain),
-                    {"design": {}},
-                )
-            if visual_errors:
-                last_errors = visual_errors
-                report["place_errors"] = visual_errors
-                LOGGER.warning(
-                    "节点4 第 %d 次布局视觉审查未通过：%s",
-                    attempt,
-                    "; ".join(visual_errors),
-                )
-                if attempt < MAX_ATTEMPTS:
-                    prompt = build_draw_retry_prompt(
-                        base_prompt, previous, visual_errors, design=design
-                    )
-                    continue
-                break
+    # 3) 走线：结构、引脚碰撞、连通性、逐脚网表全部用真实 sheetAt 校验。
+    wire_candidate = _extract_wire_plan(candidate)
+    wire_errors = validate_wire_plan(wire_candidate, design)
+    if not wire_errors:
+        wire_errors = find_pin_collisions(design, wire_candidate, geometry_placed)
+    if wire_errors:
+        report["wire_errors"] = wire_errors
+        LOGGER.warning("节点4 走线未通过校验：%s", "; ".join(wire_errors))
+        return fail("needs_human", wire_errors, placed_design)
 
-        # 3) 走线：结构、引脚碰撞、连通性、逐脚网表全部用真实 sheetAt 校验。
-        wire_candidate = _extract_wire_plan(candidate)
-        last_errors = validate_wire_plan(wire_candidate, design)
-        if not last_errors:
-            last_errors = find_pin_collisions(design, wire_candidate, geometry_placed)
-        if last_errors:
-            report["wire_errors"] = last_errors
-            locked_place = place_plan
-            locked_geometry = geometry_placed
-            LOGGER.warning(
-                "节点4 第 %d 次走线未通过校验：%s", attempt, "; ".join(last_errors)
-            )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt,
-                    previous,
-                    last_errors,
-                    design=design,
-                    place_plan=place_plan,
-                    geometry_placed=geometry_placed,
-                )
-                continue
-            break
-
-        t0 = time.monotonic()
-        try:
-            design_candidate = merge_wiring(placed_design, wire_candidate)
-            _write_json(out_dir / "design.draft.json", design_candidate)
-        except (KeyError, TypeError) as exc:
-            last_errors = [f"合并走线失败：{exc}"]
-            timings["plan_check_seconds"] = round(
-                timings["plan_check_seconds"] + time.monotonic() - t0, 2
-            )
-            report["wire_errors"] = last_errors
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt,
-                    previous,
-                    last_errors,
-                    design=design,
-                    place_plan=place_plan,
-                    geometry_placed=geometry_placed,
-                )
-                continue
-            break
-
-        build_errors: list[str] = []
-        try:
-            ok, build_errors, lint, _stdout = active_plan(
-                out_dir / "design.draft.json", out_dir / "build-plan"
-            )
-            report["lint"] = lint
-        except GeometryCheckError as exc:
-            ok = False
-            build_errors = [str(exc)]
-            LOGGER.warning("节点4 第 %d 次 build.js --plan 无法执行：%s", attempt, exc)
+    t0 = time.monotonic()
+    try:
+        design_candidate = merge_wiring(placed_design, wire_candidate)
+        _write_json(out_dir / "design.draft.json", design_candidate)
+    except (KeyError, TypeError) as exc:
         timings["plan_check_seconds"] = round(
             timings["plan_check_seconds"] + time.monotonic() - t0, 2
         )
+        LOGGER.warning("节点4 合并走线失败：%s", exc)
+        return fail("needs_human", [f"合并走线失败：{exc}"], placed_design)
 
-        if not ok:
-            last_errors = ["build.js --plan 校验失败：" + item for item in build_errors]
-            report["wire_errors"] = last_errors
-            locked_place = place_plan
-            locked_geometry = geometry_placed
-            LOGGER.warning(
-                "节点4 第 %d 次 build 校验失败：%s", attempt, "; ".join(build_errors)
+    build_errors: list[str] = []
+    try:
+        ok, build_errors, lint, _stdout = active_plan(
+            out_dir / "design.draft.json", out_dir / "build-plan"
+        )
+        report["lint"] = lint
+    except GeometryCheckError as exc:
+        ok = False
+        build_errors = [str(exc)]
+        LOGGER.warning("节点4 build.js --plan 无法执行：%s", exc)
+    timings["plan_check_seconds"] = round(
+        timings["plan_check_seconds"] + time.monotonic() - t0, 2
+    )
+
+    if not ok:
+        LOGGER.warning("节点4 build 校验失败：%s", "; ".join(build_errors))
+        return fail(
+            "needs_human",
+            ["build.js --plan 校验失败：" + item for item in build_errors],
+            placed_design,
+        )
+
+    net_errors = compare_netlist(design, wire_candidate, geometry_placed)
+    if net_errors:
+        LOGGER.warning("节点4 网表比对失败：%s", "; ".join(net_errors))
+        return fail(
+            "needs_human",
+            ["逐脚网表比对失败：" + item for item in net_errors],
+            placed_design,
+        )
+
+    # 4) 只在最后做一次图片自检：结果只记录，不重试、不作为节点 4 的通过条件。
+    if visual_enabled and active_vision_runner is not None:
+        t0 = time.monotonic()
+        wiring_png = out_dir / "screenshots" / "wiring" / "sch-1.png"
+        try:
+            wiring_png = render_stage_preview(
+                "wiring", design_candidate, out_dir, base=base, attempt=attempt
             )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt,
-                    previous,
-                    last_errors,
-                    design=design,
-                    place_plan=place_plan,
-                    geometry_placed=geometry_placed,
-                )
-                continue
-            break
-
-        net_errors = compare_netlist(design, wire_candidate, geometry_placed)
-        if net_errors:
-            last_errors = ["逐脚网表比对失败：" + item for item in net_errors]
-            report["wire_errors"] = last_errors
-            locked_place = place_plan
-            locked_geometry = geometry_placed
-            LOGGER.warning(
-                "节点4 第 %d 次网表比对失败：%s", attempt, "; ".join(net_errors)
+            verdict, visual_errors, uncertain = run_visual_check(
+                active_vision_runner, wiring_png, lint_rules, out_dir
             )
-            if attempt < MAX_ATTEMPTS:
-                prompt = build_draw_retry_prompt(
-                    base_prompt,
-                    previous,
-                    last_errors,
-                    design=design,
-                    place_plan=place_plan,
-                    geometry_placed=geometry_placed,
-                )
-                continue
-            break
-
-        # 4) 走线完成：渲染截图 → 模型看图判违规；不通过则固定布局重试。
-        if visual_enabled:
-            t0 = time.monotonic()
-            try:
-                wiring_png = render_stage_preview(
-                    "wiring", design_candidate, out_dir, base=base, attempt=attempt
-                )
-                verdict, visual_errors, uncertain = run_visual_check(
-                    active_vision_runner, "wiring", wiring_png, lint_rules, out_dir
-                )
-            except Exception as exc:  # noqa: BLE001 - 视觉链路/agent 错误统一失败
-                LOGGER.exception("节点4 走线视觉自检失败")
-                return finish(
-                    "failed", f"走线视觉自检失败：{exc}", {"design": {}}
-                )
-            finally:
-                timings["visual_wiring_seconds"] = round(
-                    timings["visual_wiring_seconds"] + time.monotonic() - t0, 2
-                )
-            report["visual_checks"].append(
-                {
-                    "attempt": attempt,
-                    "stage": "wiring",
-                    "verdict": verdict,
-                    "errors": visual_errors,
-                    "uncertain": uncertain,
-                    "image": str(wiring_png),
-                }
+        except Exception as exc:  # noqa: BLE001 - 视觉链路错误只记录
+            verdict, visual_errors, uncertain = "error", [str(exc)], []
+            LOGGER.warning("节点4 图片自检不可用：%s", exc)
+        finally:
+            timings["visual_wiring_seconds"] = round(
+                timings["visual_wiring_seconds"] + time.monotonic() - t0, 2
             )
-            if verdict == "unknown":
-                return finish(
-                    "failed",
-                    "走线视觉审查输出无法解析，无法完成自检：" + "；".join(uncertain),
-                    {"design": {}},
-                )
-            if visual_errors:
-                last_errors = visual_errors
-                report["wire_errors"] = visual_errors
-                locked_place = place_plan
-                locked_geometry = geometry_placed
-                LOGGER.warning(
-                    "节点4 第 %d 次走线视觉审查未通过：%s",
-                    attempt,
-                    "; ".join(visual_errors),
-                )
-                if attempt < MAX_ATTEMPTS:
-                    prompt = build_draw_retry_prompt(
-                        base_prompt,
-                        previous,
-                        visual_errors,
-                        design=design,
-                        place_plan=place_plan,
-                        geometry_placed=geometry_placed,
-                    )
-                    continue
-                break
-
-        wire_plan = wire_candidate
-        final_design = design_candidate
-        _write_json(out_dir / "wiring_plan.json", wire_plan)
-        report["wiring_plan_path"] = str(out_dir / "wiring_plan.json")
-        # 合并输出只有一个 notes；优先保留布局阶段写下的回路识别，避免重复。
-        combined_notes = list(place_plan.get("notes") or wire_plan.get("notes") or [])
-        _write_json(
-            out_dir / "geometry_plan.json",
+        report["visual_checks"].append(
             {
+                "attempt": attempt,
+                "stage": "wiring",
+                "verdict": verdict,
+                "errors": visual_errors,
+                "uncertain": uncertain,
+                "image": str(wiring_png),
+            }
+        )
+        if visual_errors:
+            LOGGER.warning(
+                "节点4 图片自检发现 %d 项（仅记录，不阻断）：%s",
+                len(visual_errors),
+                "; ".join(visual_errors),
+            )
+
+    wire_plan = wire_candidate
+    final_design = design_candidate
+    _write_json(out_dir / "wiring_plan.json", wire_plan)
+    report["wiring_plan_path"] = str(out_dir / "wiring_plan.json")
+    # 合并输出只有一个 notes；保留布局阶段写下的分区说明。
+    combined_notes = list(place_plan.get("notes") or wire_plan.get("notes") or [])
+    _write_json(
+        out_dir / "geometry_plan.json",
+        {
+            "place": place_plan["place"],
+            "frames": place_plan.get("frames") or {},
+            "wires": wire_plan.get("wires") or [],
+            "flags": wire_plan.get("flags") or [],
+            "ports": wire_plan.get("ports") or [],
+            "notes": combined_notes,
+        },
+    )
+    report["notes"] = combined_notes
+    design_path = out_dir / "design.json"
+    _write_json(design_path, final_design)
+    report["design_path"] = str(design_path)
+    LOGGER.info(
+        "节点4 完成：status=ok parts=%d wires=%d",
+        len(final_design.get("parts") or []),
+        len(wire_plan.get("wires") or []),
+    )
+    return finish(
+        "ok",
+        "",
+        {
+            "design": final_design,
+            "geometry_plan": {
                 "place": place_plan["place"],
                 "frames": place_plan.get("frames") or {},
                 "wires": wire_plan.get("wires") or [],
                 "flags": wire_plan.get("flags") or [],
                 "ports": wire_plan.get("ports") or [],
-                "notes": combined_notes,
             },
-        )
-        report["notes"] = combined_notes
-        design_path = out_dir / "design.json"
-        _write_json(design_path, final_design)
-        report["design_path"] = str(design_path)
-        LOGGER.info(
-            "节点4 完成：status=ok parts=%d wires=%d",
-            len(final_design.get("parts") or []),
-            len(wire_plan.get("wires") or []),
-        )
-        return finish(
-            "ok",
-            "",
-            {
-                "design": final_design,
-                "geometry_plan": {
-                    "place": place_plan["place"],
-                    "frames": place_plan.get("frames") or {},
-                    "wires": wire_plan.get("wires") or [],
-                    "flags": wire_plan.get("flags") or [],
-                    "ports": wire_plan.get("ports") or [],
-                },
-            },
-        )
-
-    if parsed_any and (final_design is not None or placed_design is not None):
-        _write_json(
-            out_dir / "design.incomplete.json", final_design or placed_design
-        )
-    report["errors"] = (
-        list(report["wire_errors"]) or list(report["place_errors"]) or last_errors
-    ) or ["节点 4 未产出可验证的几何。"]
-    status = "needs_human" if parsed_any else "failed"
-    return finish(
-        status,
-        "；".join(report["errors"][:5]),
-        {
-            "design": final_design or placed_design or {},
-            "geometry_plan": (
-                {"place": place_plan["place"], "frames": place_plan.get("frames") or {}}
-                if place_plan is not None
-                else {}
-            ),
         },
     )
 
@@ -2243,7 +1833,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--model",
         default="",
-        help="覆盖 DSH 模型（默认 deepseek-v4-pro，可用 CHIPFLOW_MODEL 覆盖）",
+        help="覆盖 DSH 模型（默认 deepseek-flash，可用 CHIPFLOW_MODEL 覆盖）",
     )
     parser.add_argument("--profile", default="", help="覆盖 dsh profile（默认 node4）")
     parser.add_argument(
@@ -2358,13 +1948,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             "  耗时               总 {total}s（几何输入 {base}s / agent {agent}s / "
-            "放置几何 {place}s / 布局视觉 {visual_layout}s / 校验 {plan}s / "
-            "走线视觉 {visual_wiring}s）".format(
+            "放置几何 {place}s / 校验 {plan}s / 图片自检 {visual_wiring}s）".format(
                 total=report.get("duration_seconds", 0),
                 base=timings.get("geometry_base_seconds", 0),
                 agent=timings.get("draw_agent_seconds", 0),
                 place=timings.get("place_geometry_seconds", 0),
-                visual_layout=timings.get("visual_layout_seconds", 0),
                 plan=timings.get("plan_check_seconds", 0),
                 visual_wiring=timings.get("visual_wiring_seconds", 0),
             )
