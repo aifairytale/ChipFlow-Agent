@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -297,21 +298,77 @@ def test_merge_wiring_keeps_place_and_frames() -> None:
     assert merged["sch"]["flags"] == WIRE_OK["flags"]
 
 
-def test_merge_wiring_applies_l013_label_visibility() -> None:
-    """L013：有电源符号的网络隐藏标签，没有电源符号的网络必须显示标签。"""
+def test_merge_wiring_removes_all_net_labels() -> None:
+    """三区合并后删掉网络标签：所有 wire 的 label 都必须是 false。"""
     placed = n4.merge_placement(design_2part(), PLACE_OK)
     plan = {
         "wires": [
             {"net": "VIN", "points": [[180, 400], [180, 500], [280, 500]], "label": True},
-            {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]], "label": False},
+            {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]], "label": True},
         ],
         "flags": [{"net": "VIN", "at": [180, 400], "kind": "up"}],
         "ports": [],
     }
     merged = n4.merge_wiring(placed, plan)
-    labels = {wire["net"]: wire["label"] for wire in merged["sch"]["wires"]}
-    assert labels["VIN"] is False
-    assert labels["GND"] is True
+    assert all(wire["label"] is False for wire in merged["sch"]["wires"])
+
+
+def test_prompts_describe_three_zone_layout_and_long_wire_merge() -> None:
+    """单次输出提示词写清三区、宽松布局、删标签、长线合并与开卷评分。"""
+    prompt = n4.NODE4_SYSTEM_PROMPT
+    for text in ("电源输入区", "电源输出区", "反馈回路区", "100–200", "长线", "label 必须为 false"):
+        assert text in prompt
+    assert "1170×825" in prompt
+    assert "整体铺满" not in prompt and "铺满页面宽度" not in prompt
+    assert "{lint_rules}" in n4.NODE4_USER_TEMPLATE
+
+
+def test_open_book_lint_rules_are_loaded_and_injected() -> None:
+    """开卷画图：节点 4 先加载 eprj3 的 L001–L011 评分标准再布局/走线。"""
+    rules = n4._load_lint_rules_text()
+    for code in ("L001", "L004", "L008", "L011"):
+        assert code in rules
+    assert "权重" in rules and "100 -" in rules
+    prompt = n4.build_draw_prompt(
+        design_path=Path("design.json"),
+        datasheet_path=Path("datasheet.json"),
+        requirement_path=Path("requirement.json"),
+        geometry_path=Path("geometry_base.json"),
+        design=design_2part(),
+        geometry_base=geometry_base_for_place(),
+    )
+    assert "开卷评分标准" in prompt and "L008" in prompt and "L011" in prompt
+
+
+def test_run_agent_call_times_out() -> None:
+    """单次 agent 调用超过硬超时必须抛 Node4Timeout。"""
+
+    def slow_runner(*_args, **_kwargs) -> str:
+        time.sleep(0.3)
+        return "{}"
+
+    with pytest.raises(n4.Node4Timeout):
+        n4._run_agent_call(slow_runner, "", "", Path("."), 0.05)
+
+
+def test_draw_aborts_on_agent_timeout(tmp_path: Path) -> None:
+    """agent 超时：直接判定超时，不进入重试。"""
+    state, _, _ = make_inputs(tmp_path)
+
+    def slow_runner(*_args, **_kwargs) -> str:
+        time.sleep(0.3)
+        return "{}"
+
+    result = n4.draw(
+        state,
+        runner=slow_runner,
+        geometry_fn=lambda _design, _project: geometry_base_for_place(),
+        agent_timeout=0.05,
+    )
+    assert result["status"] == "failed"
+    assert "超时" in result["error"]
+    assert result["geometry_report"]["timed_out"] is True
+    assert result["geometry_report"]["agent_timeout_seconds"] == 0.05
 
 
 # ---------------------------------------------------------------------------
@@ -486,6 +543,7 @@ def test_node4_defaults_to_pro_and_max(monkeypatch, tmp_path: Path) -> None:
     assert settings.model == "deepseek-v4-pro"
     assert settings.reasoning_effort == "max"
     assert settings.max_tokens >= n4.NODE4_MAX_TOKENS
+    assert settings.request_timeout_seconds == n4.NODE4_AGENT_TIMEOUT_SECONDS == 600.0
 
 
 def test_node4_profile_is_read_only_and_can_read_images() -> None:
