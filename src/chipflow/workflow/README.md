@@ -453,7 +453,9 @@ uv run pytest -q
 | `tests/test_node5.py` | 阈值 / 门禁判定、尝试次数、findings 与重画建议；1 个真实 `build.js` 集成测试 |
 | `tests/test_node6.py` | 截图成功 / 失败、人审包、通过 / 回退 / clarify、重试、`interrupt()` 与图路由 |
 
-> `test_node3.py` 中 3 个集成测试需要 **Node.js** 和 **easyeda-eprj3-skill**；skill 不在仓库根目录时，先设置 `CHIPFLOW_EPRJ3_SKILL`，否则这 3 个测试会失败（其余测试不受影响）。
+> `test_node3.py` 中 3 个集成测试与 `test_node5.py` 的真实 `build.js` 用例需要
+> **Node.js** 和 **easyeda-eprj3-skill**；skill 不在仓库根目录时，先设置
+> `CHIPFLOW_EPRJ3_SKILL`，否则这些集成测试会失败（其余测试不受影响）。
 
 ---
 
