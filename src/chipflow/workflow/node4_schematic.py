@@ -1492,10 +1492,8 @@ def _node4_settings(profile: str = "node4"):
         settings.reasoning_effort = NODE4_REASONING_EFFORT
     if not (os.environ.get("CHIPFLOW_MAX_TOKENS") or os.environ.get("DSH_MAX_TOKENS")):
         settings.max_tokens = max(settings.max_tokens or 0, NODE4_MAX_TOKENS)
-    if os.environ.get("CHIPFLOW_REQUEST_TIMEOUT"):
-        # 显式设置时才限时；否则不设请求超时上限。
-        pass
-    else:
+    if not os.environ.get("CHIPFLOW_REQUEST_TIMEOUT"):
+        # 未显式设置时，不设请求超时上限（DSH 不设 deadline）。
         settings.request_timeout_seconds = NODE4_REQUEST_TIMEOUT
     return settings
 
