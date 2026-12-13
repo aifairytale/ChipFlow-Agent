@@ -1501,6 +1501,12 @@ def draw(
         "duration_seconds": 0.0,
     }
 
+    place_plan: dict[str, Any] | None = None
+    placed_design: dict[str, Any] | None = None
+    geometry_placed: dict[str, Any] | None = None
+    wire_plan: dict[str, Any] | None = None
+    final_design: dict[str, Any] | None = None
+
     def finish(status: str, error: str, payload: dict[str, Any]) -> dict[str, Any]:
         report["status"] = status
         report["error"] = error
@@ -1563,12 +1569,6 @@ def draw(
         geometry_base=geometry_base,
         lint_rules=lint_rules,
     )
-
-    place_plan: dict[str, Any] | None = None
-    placed_design: dict[str, Any] | None = None
-    geometry_placed: dict[str, Any] | None = None
-    wire_plan: dict[str, Any] | None = None
-    final_design: dict[str, Any] | None = None
 
     # 单次调用：布局与走线一次输出，不再重试；结构不合法就保留草稿并举手，
     # 质量收敛（lint/intent）交给节点 5。
