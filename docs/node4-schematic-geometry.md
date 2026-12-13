@@ -299,7 +299,24 @@ node4_draw(state):
 - 真实 `build.js`（有 node + skill 时）：成功链路、走线重试、布局重试、两次失败举手；
 - profile：read/readImage、禁写/shell、read-only。
 
-### 6.2 真实运行（MP2338，14 part，单页 buck）
+### 6.2 真实运行 A：2-part smoke（成功）
+
+输入：`work/node3/C9000002/design.json`（C1 10uF + R1 100k，VIN/GND 两网络）、
+`deepseek-official / deepseek-flash`、`reasoning_effort=off`、`max_tokens=32768`。
+
+| 阶段 | 耗时 |
+| --- | --- |
+| 几何输入（`build.js --geometry`） | 0.09 s |
+| 布局 Agent（1 次） | 5.03 s |
+| 放置后几何 | < 0.1 s |
+| 走线 Agent（1 次） | 12.95 s |
+| `build.js --plan` + 网表比对 | 0.19 s |
+| **总计** | **18.28 s** |
+
+结果：`status=ok`，`place=1 / wire=1`，写出含 `sch` 的 `design.json`；
+`build.js --plan` 通过，lint 100/100（0 error / 0 warning）；无 `pcb`/`board`。
+
+### 6.3 真实运行 B：MP2338，14 part，单页 buck（needs_human）
 
 输入：`work/node3/C7210174/design.json`（节点 3 真实产物）、
 `deepseek-official / deepseek-flash`、`reasoning_effort=off`、`max_tokens=32768`。
@@ -321,10 +338,10 @@ node4_draw(state):
 **这是当前的主要限制**：`deepseek-flash` 在 14 part 的密集引脚布局上，输出 JSON 的结构
 通常合法，但“不要贴着 IC 引脚列走线”这条规则执行不稳定；3 次修复仍会复发同类碰撞。
 `deepseek-chat` 也出现同类错误。节点 4 的确定性校验与举手语义是正确的，缺的是模型/提示词
-在复杂几何上的收敛能力；离线测试用 2 part 设计跑通了完整流程，6 part 真实模型运行
-也出现同类碰撞，未能完成。
+在复杂几何上的收敛能力；2 part 真实运行已成功，14 part 仍需更强模型或更细的修复步骤。
 
 > 说明：本地校验通过 ≠ 可投产；真实客户端 DRC、ERC、截图与人工审核仍由节点 5/6 完成。
+
 
 
 ---
