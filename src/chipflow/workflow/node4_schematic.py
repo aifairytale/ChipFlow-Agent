@@ -124,7 +124,7 @@ NODE4_SYSTEM_PROMPT = """\
 只输出一个 JSON 对象，不要 Markdown/解释/注释：
 {"place": {"U1": [450, 520, 0]}, "frames": {"1": [90, 320, 870, 680]}, "wires": [{"net": "VIN", "points": [[150, 560], [150, 480]], "label": false}], "flags": [{"net": "VIN", "at": [150, 560], "kind": "up"}], "ports": [], "notes": ["输入区：...；输出区：...；反馈区：..."]}
 
-每个 part 都要出现；每个 block 一个 frame 并包住该 block 的全部器件；每个非 NC 引脚必须落在同网络导线的端点上；wire.label 一律 false。
+每个 part 都要出现；每个 block 一个 frame 并包住该 block 的全部器件；每个非 NC 引脚必须落在同网络导线的端点上；place 用 10 mil 栅格、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
 """
 
 NODE4_USER_TEMPLATE = """\
