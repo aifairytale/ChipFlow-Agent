@@ -74,26 +74,32 @@ WIRE_OK = {
     "notes": [],
 }
 
+# 合并后的一次输出：place + frames + wires + flags + ports + notes。
+DRAW_OK = {
+    "place": PLACE_OK["place"],
+    "frames": PLACE_OK["frames"],
+    "wires": WIRE_OK["wires"],
+    "flags": WIRE_OK["flags"],
+    "ports": WIRE_OK["ports"],
+    "notes": PLACE_OK["notes"] + WIRE_OK["notes"],
+}
+
 
 class FakeRunner:
-    """按系统提示词区分布局/走线，按顺序返回预置回复。"""
+    """按顺序返回预置的合并输出（place + frames + wires）。"""
 
-    def __init__(self, place_replies: list[dict | str], wire_replies: list[dict | str]) -> None:
-        self.place_replies = list(place_replies)
-        self.wire_replies = list(wire_replies)
-        self.place_calls: list[str] = []
-        self.wire_calls: list[str] = []
+    def __init__(self, replies: list[dict | str]) -> None:
+        self.replies = list(replies)
+        self.calls: list[str] = []
 
     @staticmethod
     def _render(reply: dict | str) -> str:
         return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
 
     def __call__(self, system_prompt: str, user_prompt: str, work_dir: Path) -> str:
-        if "布局工程师" in system_prompt:
-            self.place_calls.append(user_prompt)
-            return self._render(self.place_replies.pop(0))
-        self.wire_calls.append(user_prompt)
-        return self._render(self.wire_replies.pop(0))
+        assert "布局与走线工程师" in system_prompt
+        self.calls.append(user_prompt)
+        return self._render(self.replies.pop(0))
 
 
 def make_inputs(tmp_path: Path, design: dict | None = None) -> tuple[dict, Path, Path]:
@@ -183,6 +189,36 @@ def test_validate_place_plan_requires_every_block_frame() -> None:
     plan = {"place": PLACE_OK["place"], "frames": {}}
     errors = n4.validate_place_plan(plan, design_2part(), geometry_base_for_place())
     assert any("frames 缺少 block 框" in error for error in errors)
+
+
+def test_validate_place_plan_requires_on_grid_origin() -> None:
+    plan = {
+        "place": {"C1": [205, 400, 0], "R1": [300, 500, 0]},
+        "frames": {"1": [100, 300, 400, 600]},
+    }
+    errors = n4.validate_place_plan(plan, design_2part(), geometry_base_for_place())
+    assert any("不在 10 mil 栅格" in error for error in errors)
+
+
+def test_validate_draw_plan_accepts_fused_place_and_wires() -> None:
+    errors = n4.validate_draw_plan(DRAW_OK, design_2part(), geometry_base_for_place())
+    assert errors == []
+
+
+def test_validate_draw_plan_requires_wires() -> None:
+    plan = {
+        "place": PLACE_OK["place"],
+        "frames": PLACE_OK["frames"],
+        "notes": [],
+    }
+    errors = n4.validate_draw_plan(plan, design_2part(), geometry_base_for_place())
+    assert any("缺少 wires" in error for error in errors)
+
+
+def test_validate_draw_plan_rejects_extra_geometry_fields() -> None:
+    plan = {**DRAW_OK, "pcb": {}}
+    errors = n4.validate_draw_plan(plan, design_2part(), geometry_base_for_place())
+    assert any("多余字段" in error for error in errors)
 
 
 def test_validate_wire_plan_rejects_diagonal_and_unknown_net() -> None:
@@ -285,7 +321,7 @@ def test_draw_rejects_multi_sheet_input(tmp_path: Path) -> None:
     design = design_2part()
     design["sheets"] = 2
     state, _, _ = make_inputs(tmp_path, design)
-    result = n4.draw(state, runner=FakeRunner([], []))
+    result = n4.draw(state, runner=FakeRunner([]))
     assert result["status"] == "failed"
     assert "单页" in result["error"]
 
@@ -294,7 +330,7 @@ def test_draw_rejects_geometry_input(tmp_path: Path) -> None:
     design = design_2part()
     design["sch"] = {"place": {}}
     state, _, _ = make_inputs(tmp_path, design)
-    result = n4.draw(state, runner=FakeRunner([], []))
+    result = n4.draw(state, runner=FakeRunner([]))
     assert result["status"] == "failed"
     assert "几何字段" in result["error"]
 
@@ -302,7 +338,7 @@ def test_draw_rejects_geometry_input(tmp_path: Path) -> None:
 def test_draw_reports_missing_design(tmp_path: Path) -> None:
     result = n4.draw(
         {"lcsc": "C9999999", "design_path": str(tmp_path / "nope" / "design.json")},
-        runner=FakeRunner([], []),
+        runner=FakeRunner([]),
     )
     assert result["status"] == "failed"
     assert "找不到" in result["error"]
@@ -315,7 +351,7 @@ def test_draw_reports_missing_design(tmp_path: Path) -> None:
 def test_draw_success_with_real_build(tmp_path: Path) -> None:
     state, design_path, out_dir = make_inputs(tmp_path)
     source = json.loads(design_path.read_text(encoding="utf-8"))
-    runner = FakeRunner([PLACE_OK], [WIRE_OK])
+    runner = FakeRunner([DRAW_OK])
 
     result = n4.draw(state, runner=runner)
 
@@ -325,8 +361,8 @@ def test_draw_success_with_real_build(tmp_path: Path) -> None:
     assert final["blocks"] == source["blocks"]
     assert "sch" in final
     assert "pcb" not in final and "board" not in final
-    assert final["sch"]["place"] == PLACE_OK["place"]
-    assert final["sch"]["frames"] == PLACE_OK["frames"]
+    assert final["sch"]["place"] == DRAW_OK["place"]
+    assert final["sch"]["frames"] == DRAW_OK["frames"]
     assert len(final["sch"]["wires"]) == 2
     assert (out_dir / "geometry_placed.json").is_file()
     assert (out_dir / "geometry_report.json").is_file()
@@ -334,71 +370,124 @@ def test_draw_success_with_real_build(tmp_path: Path) -> None:
         (out_dir / "geometry_report.json").read_text(encoding="utf-8")
     )
     assert report["status"] == "ok"
-    assert report["attempts"] == {"place": 1, "wire": 1}
-    assert report["lint"]["score"] == 100
-    # 第一轮提示词拿到局部坐标，第二轮提示词拿到 sheetAt
-    assert "pins[].at" in runner.place_calls[0]
-    assert "[180, 400]" in runner.wire_calls[0]
+    assert report["attempts"] == {"draw": 1}
+    # lint 只记录、不参与节点 4 通过判定；阈值收敛在节点 5。
+    assert report["lint"]["score"] >= 90
+    # 单次调用同时拿到局部坐标与坐标换算规则，没有第二次走线调用
+    assert len(runner.calls) == 1
+    assert "pins[].at" in runner.calls[0]
+    assert "sheetAt" in runner.calls[0]
+    assert (out_dir / "placement_plan.json").is_file()
+    assert (out_dir / "wiring_plan.json").is_file()
 
 
 @REAL_BUILD
 def test_draw_retries_wire_with_error_feedback(tmp_path: Path) -> None:
     state, _, out_dir = make_inputs(tmp_path)
     bad = {
+        **DRAW_OK,
         "wires": [
             {"net": "VIN", "points": [[180, 400], [180, 510], [280, 510]]},
             {"net": "GND", "points": [[220, 400], [220, 540], [320, 540]]},
-        ]
+        ],
     }
-    runner = FakeRunner([PLACE_OK], [bad, WIRE_OK])
+    runner = FakeRunner([bad, DRAW_OK])
 
     result = n4.draw(state, runner=runner)
 
     assert result["status"] == "ok", result.get("error")
-    assert result["geometry_report"]["attempts"]["wire"] == 2
-    assert len(runner.wire_calls) == 2
-    assert "上一次输出没有通过校验" in runner.wire_calls[1]
+    assert result["geometry_report"]["attempts"]["draw"] == 2
+    assert len(runner.calls) == 2
+    assert "上一次输出没有通过校验" in runner.calls[1]
+    # 重试时布局已固定，并附上真实 sheetAt 表
+    assert "place/frames 已固定" in runner.calls[1]
+    assert "[180, 400]" in runner.calls[1]
     assert (out_dir / "design.json").is_file()
 
 
 @REAL_BUILD
 def test_draw_retries_place_with_error_feedback(tmp_path: Path) -> None:
     state, _, _ = make_inputs(tmp_path)
-    bad = {
-        "place": {"C1": [200, 400, 0]},
-        "frames": {"1": [100, 300, 400, 600]},
-    }
-    runner = FakeRunner([bad, PLACE_OK], [WIRE_OK])
+    bad = {**DRAW_OK, "place": {"C1": [200, 400, 0]}}
+    runner = FakeRunner([bad, DRAW_OK])
 
     result = n4.draw(state, runner=runner)
 
     assert result["status"] == "ok", result.get("error")
-    assert result["geometry_report"]["attempts"]["place"] == 2
-    assert len(runner.place_calls) == 2
-    assert "place 缺少器件：R1" in runner.place_calls[1]
+    assert result["geometry_report"]["attempts"]["draw"] == 2
+    assert len(runner.calls) == 2
+    assert "place 缺少器件：R1" in runner.calls[1]
 
 
 @REAL_BUILD
-def test_draw_gives_up_after_three_bad_wiring_plans(tmp_path: Path) -> None:
+def test_draw_gives_up_after_three_bad_plans(tmp_path: Path) -> None:
     state, _, out_dir = make_inputs(tmp_path)
     bad = {
+        **DRAW_OK,
         "wires": [
             {"net": "VIN", "points": [[180, 400], [180, 510], [280, 510]]},
             {"net": "GND", "points": [[220, 400], [220, 540], [320, 540]]},
-        ]
+        ],
     }
-    runner = FakeRunner([PLACE_OK], [bad, bad, bad])
+    runner = FakeRunner([bad, bad, bad])
 
     result = n4.draw(state, runner=runner)
 
     assert result["status"] == "needs_human"
-    assert result["geometry_report"]["attempts"]["wire"] == 3
+    assert result["geometry_report"]["attempts"]["draw"] == 3
     assert (out_dir / "design.incomplete.json").is_file()
 
 
+@REAL_BUILD
+def test_draw_requires_wires_in_same_output(tmp_path: Path) -> None:
+    state, _, _ = make_inputs(tmp_path)
+    layout_only = {
+        "place": DRAW_OK["place"],
+        "frames": DRAW_OK["frames"],
+        "notes": DRAW_OK["notes"],
+    }
+    runner = FakeRunner([layout_only, DRAW_OK])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "ok", result.get("error")
+    assert result["geometry_report"]["attempts"]["draw"] == 2
+    assert "缺少 wires" in runner.calls[1]
+
+
+@REAL_BUILD
+def test_draw_marks_failed_when_output_is_not_json(tmp_path: Path) -> None:
+    state, _, _ = make_inputs(tmp_path)
+    runner = FakeRunner(["这不是 JSON", "还是不是", "仍然不是"])
+
+    result = n4.draw(state, runner=runner)
+
+    assert result["status"] == "failed"
+    assert result["geometry_report"]["attempts"]["draw"] == 3
+
+
 # ---------------------------------------------------------------------------
-# profile
+# profile / 默认模型
 # ---------------------------------------------------------------------------
+def test_node4_defaults_to_pro_and_max(monkeypatch, tmp_path: Path) -> None:
+    for key in (
+        "CHIPFLOW_MODEL",
+        "DSH_MODEL",
+        "CHIPFLOW_REASONING_EFFORT",
+        "DSH_REASONING_EFFORT",
+        "CHIPFLOW_MAX_TOKENS",
+        "DSH_MAX_TOKENS",
+        "CHIPFLOW_REQUEST_TIMEOUT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("CHIPFLOW_DSH_HOME", str(tmp_path))
+    settings = n4._node4_settings("node4")
+    assert settings.model == "deepseek-v4-pro"
+    assert settings.reasoning_effort == "max"
+    assert settings.max_tokens >= n4.NODE4_MAX_TOKENS
+
+
 def test_node4_profile_is_read_only_and_can_read_images() -> None:
     root = Path(__file__).resolve().parents[1] / "dsh" / "profiles" / "node4"
     patch = (root / "cordis.patch.yml").read_text(encoding="utf-8")
