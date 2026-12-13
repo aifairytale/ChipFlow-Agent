@@ -1,8 +1,14 @@
-# 节点 4：器件标准化选型（提示词 + 实现方案 + dsh profile）
+# 节点 4（已合并入节点 3）：器件标准化选型（提示词 + 实现方案 + dsh profile）
 
+> **状态：已合并入节点 3（2026-12-13）。** 开发计划改为 6 节点后，原节点 3
+> （recipe 选型 + 参数化）与原节点 4（器件标准化选型）合并为一个节点：
+> **器件标准化 → 参数化 → recipe 编写**。本文保留数据来源、选型规则、降额表与
+> 测试计划，作为实现参考；实际入口是 `src/chipflow/workflow/component_catalog.py`
+> + `component_select.py`，由 `node3_recipe.py` 统一编排。原“节点 4”不再单独存在。
+>
 > 上游：节点 3 已产出 `work/node3/<LCSC>/design.json`（只有电路，主 IC 已绑定
 > `datasheet_spec.part.lcsc`，没有 `sch`/`pcb` 几何）。
-> 下游：节点 5 读 `design.json` 的器件与网络，显式写原理图/PCB 几何。
+> 下游：节点 4 读 `design.json` 的器件与网络，显式写原理图几何。
 > 已定边界：全流程只走声明式 `design.json`；人审只在最后；所有器件最终都要有
 > LCSC 编号；主 IC 的 LCSC 由节点 2/3 锁定，节点 4 不换主 IC。
 

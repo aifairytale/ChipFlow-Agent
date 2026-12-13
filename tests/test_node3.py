@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from chipflow.workflow import component_catalog
 from chipflow.workflow import node3_recipe as n3
 from chipflow.workflow.recipe_prepare import build_catalog, skill_dir
 
@@ -132,6 +133,116 @@ def fake_catalog_builder(path: Path) -> dict:
     data = catalog_stub()
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return data
+
+
+def _fake_component_catalog(design: dict, spec: dict, requirement: str, path: Path) -> dict:
+    """为每个 part 造一个合格候选，模拟脚本生成的短名单。"""
+    parts = []
+    for index, part in enumerate(design.get("parts") or []):
+        part_id = str(part.get("id"))
+        locked = part_id == "U1"
+        package = "SOP8" if locked else component_catalog.package_key(
+            part.get("footprint") or "0603"
+        )
+        lcsc = LCSC if locked else f"C{10000 + index}"
+        kind = "ic" if locked else component_catalog._infer_kind(
+            part, ic_ref="U1", spec=spec
+        )
+        parts.append(
+            {
+                "part_id": part_id,
+                "kind": kind,
+                "value": part.get("value"),
+                "package": package or "0603",
+                "locked": locked,
+                "query": lcsc,
+                "candidates": [
+                    {
+                        "lcsc": lcsc,
+                        "mpn": f"MPN{index}",
+                        "kind": kind,
+                        "package": package or "0603",
+                        "component_library_type": "base",
+                        "stock": 5000,
+                        "unit_price": 0.001,
+                        "attributes": {},
+                        "preferred": True,
+                        "smt": True,
+                        "package_change": None,
+                        "derating": {"status": "pass", "checks": [], "reason": ""},
+                        "score": 0.0,
+                        "eligible": True,
+                    }
+                ],
+                "reject_reasons": [],
+            }
+        )
+    catalog = {
+        "generated_at": "2026-12-13T00:00:00+08:00",
+        "lcsc": LCSC,
+        "rules": {"quantity": 10},
+        "net_voltages": {},
+        "parts": parts,
+        "unresolved": [],
+        "notes": [],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+    return catalog
+
+
+def _selection_plan(catalog: dict) -> dict:
+    selections = []
+    for part in catalog.get("parts") or []:
+        candidate = (part.get("candidates") or [{}])[0]
+        selections.append(
+            {
+                "part_id": part["part_id"],
+                "lcsc": candidate["lcsc"],
+                "reason": "测试选择",
+                "package_change": None,
+            }
+        )
+    return {"selections": selections, "unresolved": [], "notes": []}
+
+
+def _selection_for_ids(ids: list[str]) -> dict:
+    return {
+        "selections": [
+            {
+                "part_id": part_id,
+                "lcsc": LCSC if part_id == "U1" else f"C{10000 + index}",
+                "reason": "测试选择",
+                "package_change": None,
+            }
+            for index, part_id in enumerate(ids)
+        ],
+        "unresolved": [],
+        "notes": [],
+    }
+
+
+class FakeComponentClient:
+    def __init__(self, *, offline: bool = False) -> None:
+        self.offline = offline
+        self.last_error = ""
+        self.calls: list[list[str]] = []
+
+    def resolve_devices(self, codes):
+        self.calls.append(list(codes))
+        if self.offline:
+            self.last_error = "客户端不可用（测试）"
+            return {}
+        return {
+            code: {
+                "lcsc": code,
+                "name": f"DEV_{code}",
+                "symbol_name": f"DEV_{code}",
+                "footprint_name": "TEST",
+                "pin_numbers": ["1", "2"],
+            }
+            for code in codes
+        }
 
 
 def fake_applier(name: str, design_path: Path, params: dict, renames: dict) -> None:
@@ -489,40 +600,61 @@ def test_connectivity_accepts_fully_connected_design() -> None:
 # ---------------------------------------------------------------------------
 def test_select_success(tmp_path: Path) -> None:
     work = make_node2(tmp_path)
-    runner = FakeRunner([json.dumps(plan_recipe())])
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner([json.dumps(plan_recipe()), json.dumps(selection)])
+    client = FakeComponentClient()
     result = n3.select(
         state_for(work, tmp_path),
         runner=runner,
         catalog_builder=fake_catalog_builder,
         applier=fake_applier,
-        geometry_check=lambda design, project: [],
+        component_catalog_builder=_fake_component_catalog,
+        component_client=client,
     )
     assert result["status"] == "ok"
     assert result["recipe_plan"]["strategy"] == "recipe"
     assert result["design"]["parts"]
+    assert result["bom"] and len(result["bom"]) == 6
+    by_id = {part["id"]: part for part in result["design"]["parts"]}
+    assert by_id["U1"]["lcsc"] == LCSC
+    assert all(part.get("lcsc") for part in result["design"]["parts"])
+    assert all(part.get("ic") for part in result["design"]["parts"])
+    assert "footprint" not in by_id["U1"]
     report = result["recipe_report"]
     assert report["status"] == "ok"
     assert report["attempts"] == 1
+    assert report["selection_attempts"] == 1
+    assert report["mode"] == "production"
+    assert report["bom_purchasable"] is True
+    assert report["parts_with_lcsc"] == 6
     assert Path(report["plan_path"]).is_file()
     assert Path(report["design_path"]).is_file()
-    assert report["timings"]["recipe_prepare_seconds"] >= 0
+    assert Path(report["bom_path"]).is_file()
+    assert Path(report["component_catalog_path"]).is_file()
+    assert Path(report["recipe_path"]).is_file()
+    assert "C10000" in Path(report["bom_path"]).read_text(encoding="utf-8-sig")
     assert len(report["timings"]["agent_seconds"]) == 1
+    assert len(report["timings"]["selection_agent_seconds"]) == 1
 
 
 def test_select_retries_after_plan_validation_error(tmp_path: Path) -> None:
     work = make_node2(tmp_path)
     bad = plan_recipe(topology="boost")
-    runner = FakeRunner([json.dumps(bad), json.dumps(plan_recipe())])
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner(
+        [json.dumps(bad), json.dumps(plan_recipe()), json.dumps(selection)]
+    )
     result = n3.select(
         state_for(work, tmp_path),
         runner=runner,
         catalog_builder=fake_catalog_builder,
         applier=fake_applier,
-        geometry_check=lambda design, project: [],
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
     )
     assert result["status"] == "ok"
     assert result["recipe_report"]["attempts"] == 2
-    assert len(runner.calls) == 2
+    assert len(runner.calls) == 3
     assert "错误如下" in runner.calls[1]
 
 
@@ -536,7 +668,8 @@ def test_select_unresolved_needs_human(tmp_path: Path) -> None:
         runner=runner,
         catalog_builder=fake_catalog_builder,
         applier=fake_applier,
-        geometry_check=lambda design, project: [],
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
     )
     assert result["status"] == "needs_human"
     assert result["recipe_report"]["unresolved"]
@@ -551,7 +684,8 @@ def test_select_fails_when_agent_output_unparseable(tmp_path: Path) -> None:
         runner=runner,
         catalog_builder=fake_catalog_builder,
         applier=fake_applier,
-        geometry_check=lambda design, project: [],
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
     )
     assert result["status"] == "failed"
 
@@ -573,6 +707,68 @@ def test_select_rejects_node2_needs_human(tmp_path: Path) -> None:
     )
     assert result["status"] == "failed"
     assert "节点 2 未通过硬门" in result["error"]
+
+
+def test_select_component_catalog_unresolved_needs_human(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+
+    def unresolved_catalog(design, spec, requirement, path):
+        catalog = _fake_component_catalog(design, spec, requirement, path)
+        catalog["unresolved"] = [{"part_id": "C1", "reason": "库存不足"}]
+        path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+        return catalog
+
+    runner = FakeRunner([json.dumps(plan_recipe())])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        component_catalog_builder=unresolved_catalog,
+        component_client=FakeComponentClient(),
+    )
+    assert result["status"] == "needs_human"
+    assert result["recipe_report"]["selection_attempts"] == 0
+    assert "库存不足" in result["error"]
+
+
+def test_select_retries_bad_bom_plan(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    bad = {"selections": [], "unresolved": []}
+    good = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner(
+        [json.dumps(plan_recipe()), json.dumps(bad), json.dumps(good)]
+    )
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_report"]["selection_attempts"] == 2
+
+
+def test_select_offline_mode_keeps_inline_parts(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner([json.dumps(plan_recipe()), json.dumps(selection)])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(offline=True),
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_report"]["mode"] == "offline"
+    assert result["recipe_report"]["bom_purchasable"] is False
+    by_id = {part["id"]: part for part in result["design"]["parts"]}
+    assert by_id["C1"]["lcsc"] == "C10000"
+    assert "symbol" in by_id["C1"]
 
 
 # ---------------------------------------------------------------------------
