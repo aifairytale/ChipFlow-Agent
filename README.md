@@ -186,7 +186,7 @@ PCB 设计最贵的不是"画"，而是"改"。
 
 > ⚠️ **当前仓库处于立项与架构设计阶段**：本节命令为规划形态，发布后将随每个里程碑更新。请以 [路线图](#9-交付物与路线图) 的勾选状态为准，不要假定未勾选项可用。
 
-**已可用：LangGraph 开发环境、Hello World、ReAct Agent、联网检索示例、DCDC 节点 1（需求获取 + 数据手册下载）、节点 2（PDF 结构化抽取）、节点 3（recipe 选型 + 参数化）**
+**已可用：LangGraph 开发环境、Hello World、ReAct Agent、联网检索示例、DCDC 节点 1（需求获取 + 数据手册下载）、节点 2（PDF 结构化抽取）、节点 3（recipe 选型 + 参数化）；节点 4（单页原理图几何）已实现，离线校验与测试通过，真实器件上的模型收敛待加强**
 
 工程骨架与依赖已经落地，下面这些图都能直接跑：
 
@@ -213,11 +213,15 @@ uv run chipflow-node2 --lcsc C15051 --dump-prompt   # 只看拆解结果与提�
 uv run chipflow-node3 --lcsc C7210174
 uv run chipflow-node3 --lcsc C7210174 --dump-prompt  # 只看 recipe 目录与提示词
 
-# 启动 LangGraph 开发服务器（API: http://127.0.0.1:2024，已注册 hello / agent / research / node1 / node2 / node3）
+# DCDC 节点 4：电路级 design.json → 单页原理图几何（布局 + 走线）→ 含 sch 的 design.json
+uv run chipflow-node4 --design work/node3/C7210174/design.json
+uv run chipflow-node4 --design work/node3/C7210174/design.json --dump-prompt  # 只看几何输入与布局提示词
+
+# 启动 LangGraph 开发服务器（API: http://127.0.0.1:2024，已注册 hello / agent / research / node1 / node2 / node3 / node4）
 scripts\langgraph.cmd dev --no-browser --no-reload --port 2024
 ```
 
-文档：[环境搭建](docs/langgraph-quickstart.md) · [ReAct Agent 逐行精讲](docs/langgraph-agent-tutorial.md) · [LangGraph 与网络搜索](docs/langgraph-web-search.md) · [节点 2 提示词与实现方案](docs/node2-datasheet-extraction.md) · [节点 3 提示词、实现方案与 profile](docs/node3-recipe-selection.md) · [节点 4 器件标准化选型开发 plan](docs/node4-component-selection.md)
+文档：[环境搭建](docs/langgraph-quickstart.md) · [ReAct Agent 逐行精讲](docs/langgraph-agent-tutorial.md) · [LangGraph 与网络搜索](docs/langgraph-web-search.md) · [节点 2 提示词与实现方案](docs/node2-datasheet-extraction.md) · [节点 3 提示词、实现方案与 profile](docs/node3-recipe-selection.md) · [节点 4 原理图几何（提示词、profile 与实现）](docs/node4-schematic-geometry.md) · [器件标准化选型开发 plan](docs/node4-component-selection.md)
 
 ```bash
 # 目标形态（规划中）
@@ -285,7 +289,7 @@ chipflow ui
 - [x] DCDC 节点 1：需求获取 + LCSC 数据手册下载（缓存 / 重试 / 追问）
 - [x] DCDC 节点 2：数据手册结构化抽取（电子件无 OCR；schema 校验 / 重试 / 引脚比对 / 举手）
 - [x] DCDC 节点 3：recipe 选型 + 参数化（提示词 / profile / 实测耗时已落地）
-- [ ] DCDC 节点 4：器件标准化选型（开发 plan 已出，待实现）
+- [ ] DCDC 节点 4：单页原理图几何绘制（提示词 / profile / 校验与离线测试已落地；真实器件上的模型收敛待加强）
 - [ ] 嘉立创 EDA CLI 工具集封装（节点级契约）
 - [ ] LangGraph 状态机骨架 + `.eprj3` Git 快照状态层
 - [ ] SCH 链路跑通（G1–G6）

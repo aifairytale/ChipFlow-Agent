@@ -37,6 +37,7 @@ class ProfileNotFoundError(DshError):
 class DshSettings:
     provider: str = "deepseek-official"
     model: str = "deepseek-chat"
+    reasoning_effort: str | None = None
     max_tokens: int | None = DEFAULT_MAX_TOKENS
     profile: str = DEFAULT_PROFILE
     dsh_home: str = ""
@@ -156,6 +157,8 @@ def load_settings(
         provider=os.environ.get("CHIPFLOW_PROVIDER")
         or os.environ.get("DSH_PROVIDER", "deepseek-official"),
         model=model,
+        reasoning_effort=os.environ.get("CHIPFLOW_REASONING_EFFORT")
+        or os.environ.get("DSH_REASONING_EFFORT"),
         max_tokens=int(raw_max_tokens) if raw_max_tokens else DEFAULT_MAX_TOKENS,
         profile=os.environ.get("CHIPFLOW_PROFILE") or profile,
         dsh_home=str(resolved_home),
@@ -180,6 +183,7 @@ def create_harness(settings: DshSettings, *, work_dir: str | Path) -> DeepSeekHa
     return DeepSeekHarness(
         provider=settings.provider,
         model=settings.model,
+        reasoning_effort=settings.reasoning_effort,
         max_tokens=settings.max_tokens,
         cwd=str(Path(work_dir).resolve()),
         dsh_home=str(Path(settings.dsh_home).resolve()),
@@ -244,6 +248,7 @@ def settings_summary(settings: DshSettings) -> dict[str, Any]:
     return {
         "provider": settings.provider,
         "model": settings.model,
+        "reasoning_effort": settings.reasoning_effort,
         "profile": settings.profile,
         "max_tokens": settings.max_tokens,
     }
