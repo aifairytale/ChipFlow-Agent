@@ -4,5 +4,7 @@
 当前已实现：
 - 节点 1：需求获取 + 数据手册 PDF 下载（node1.py）；
 - 节点 2：数据手册结构化抽取（node2_extract.py，电子件、无 OCR）；
-- 节点 3：recipe 选型 + 参数化（node3_recipe.py，只产出电路级 design.json）。
+- 节点 3：recipe 选型 + 参数化（node3_recipe.py，只产出电路级 design.json）；
+- 节点 5：build.js 构建门禁（node5_build.py，纯脚本，输出 .eprj3 / build_report.json）；
+- 节点 6：截图 + 人审核 + Agent 判断回退（node6_review.py，profile `node6`）。
 """

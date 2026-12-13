@@ -6,7 +6,9 @@
     "research": "./src/chipflow/research_agent.py:graph",
     "node1": "./src/chipflow/workflow/node1.py:graph",
     "node2": "./src/chipflow/workflow/node2_extract.py:graph",
-    "node3": "./src/chipflow/workflow/node3_recipe.py:graph"
+    "node3": "./src/chipflow/workflow/node3_recipe.py:graph",
+    "node5": "./src/chipflow/workflow/node5_build.py:graph",
+    "node6": "./src/chipflow/workflow/node6_review.py:graph"
   },
   "python_version": "3.11",
   "env": ".env"
