@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,12 @@ SKILL_AVAILABLE = NODE_AVAILABLE and (n4.skill_dir() / "scripts" / "build.js").i
 REAL_BUILD = pytest.mark.skipif(
     not SKILL_AVAILABLE, reason="需要 node + easyeda-eprj3 skill 才能跑 build.js"
 )
+
+
+@pytest.fixture(autouse=True)
+def _disable_visual_checks(monkeypatch):
+    """默认关闭视觉自检，避免单测依赖 EDA 客户端；视觉用例自己开启。"""
+    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "0")
 
 
 def design_2part() -> dict:
@@ -297,21 +304,249 @@ def test_merge_wiring_keeps_place_and_frames() -> None:
     assert merged["sch"]["flags"] == WIRE_OK["flags"]
 
 
-def test_merge_wiring_applies_l013_label_visibility() -> None:
-    """L013：有电源符号的网络隐藏标签，没有电源符号的网络必须显示标签。"""
+def test_merge_wiring_removes_all_net_labels() -> None:
+    """三区合并后删掉网络标签：所有 wire 的 label 都必须是 false。"""
     placed = n4.merge_placement(design_2part(), PLACE_OK)
     plan = {
         "wires": [
             {"net": "VIN", "points": [[180, 400], [180, 500], [280, 500]], "label": True},
-            {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]], "label": False},
+            {"net": "GND", "points": [[220, 400], [220, 550], [320, 550], [320, 500]], "label": True},
         ],
         "flags": [{"net": "VIN", "at": [180, 400], "kind": "up"}],
         "ports": [],
     }
     merged = n4.merge_wiring(placed, plan)
-    labels = {wire["net"]: wire["label"] for wire in merged["sch"]["wires"]}
-    assert labels["VIN"] is False
-    assert labels["GND"] is True
+    assert all(wire["label"] is False for wire in merged["sch"]["wires"])
+
+
+def test_prompts_describe_three_zone_layout_and_long_wire_merge() -> None:
+    """单次输出提示词写清三区、宽松布局、删标签、长线合并与开卷评分。"""
+    prompt = n4.NODE4_SYSTEM_PROMPT
+    for text in ("电源输入区", "电源输出区", "反馈回路区", "100–200", "长线", "label 必须为 false"):
+        assert text in prompt
+    assert "1170×825" in prompt
+    assert "整体铺满" not in prompt and "铺满页面宽度" not in prompt
+    assert "{lint_rules}" in n4.NODE4_USER_TEMPLATE
+    # 不设时限；仍要求直接输出 JSON、不做长篇坐标推演。
+    assert "超时" not in prompt and "1200" not in prompt
+    assert "直接输出最终 JSON" in prompt
+    assert "不要做长篇坐标推演" in prompt
+
+
+def test_open_book_lint_rules_are_loaded_and_injected() -> None:
+    """开卷画图：节点 4 先加载 eprj3 的 L001–L011 评分标准再布局/走线。"""
+    rules = n4._load_lint_rules_text()
+    for code in ("L001", "L004", "L008", "L011"):
+        assert code in rules
+    assert "权重" in rules and "100 -" in rules
+    prompt = n4.build_draw_prompt(
+        design_path=Path("design.json"),
+        datasheet_path=Path("datasheet.json"),
+        requirement_path=Path("requirement.json"),
+        geometry_path=Path("geometry_base.json"),
+        design=design_2part(),
+        geometry_base=geometry_base_for_place(),
+    )
+    assert "开卷评分标准" in prompt and "L008" in prompt and "L011" in prompt
+
+
+def test_run_agent_call_times_out() -> None:
+    """单次 agent 调用超过硬超时必须抛 Node4Timeout。"""
+
+    def slow_runner(*_args, **_kwargs) -> str:
+        time.sleep(0.3)
+        return "{}"
+
+    with pytest.raises(n4.Node4Timeout):
+        n4._run_agent_call(slow_runner, "", "", Path("."), 0.05)
+
+
+def test_draw_aborts_on_agent_timeout(tmp_path: Path) -> None:
+    """agent 超时：直接判定超时，不进入重试。"""
+    state, _, _ = make_inputs(tmp_path)
+
+    def slow_runner(*_args, **_kwargs) -> str:
+        time.sleep(0.3)
+        return "{}"
+
+    result = n4.draw(
+        state,
+        runner=slow_runner,
+        geometry_fn=lambda _design, _project: geometry_base_for_place(),
+        agent_timeout=0.05,
+    )
+    assert result["status"] == "failed"
+    assert "超时" in result["error"]
+    assert result["geometry_report"]["timed_out"] is True
+    assert result["geometry_report"]["agent_timeout_seconds"] == 0.05
+
+
+# ---------------------------------------------------------------------------
+# 视觉自检（布局后 / 走线后各一次截图 + 看图判违规）
+# ---------------------------------------------------------------------------
+def test_visual_checks_enabled_by_default_and_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.delenv(n4.NODE4_VISUAL_CHECK_ENV, raising=False)
+    assert n4._visual_checks_enabled() is True
+    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "0")
+    assert n4._visual_checks_enabled() is False
+    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "true")
+    assert n4._visual_checks_enabled() is True
+
+
+def test_vision_model_defaults_to_flash_and_can_be_overridden(monkeypatch) -> None:
+    monkeypatch.delenv(n4.NODE4_VISION_MODEL_ENV, raising=False)
+    monkeypatch.delenv("DSH_VISION_MODEL", raising=False)
+    assert n4._vision_model() == "deepseek-flash"
+    monkeypatch.setenv(n4.NODE4_VISION_MODEL_ENV, "vision-test")
+    assert n4._vision_model() == "vision-test"
+
+
+def test_visual_check_unreadable_is_not_a_pass() -> None:
+    unreadable = ["model \"deepseek-v4-pro\" does not declare image input"]
+    assert n4._visual_check_unreadable(unreadable) is True
+    assert n4._visual_check_unreadable(["U1 引脚太密"]) is False
+
+
+def test_build_layout_preview_adds_outward_stub_per_pin() -> None:
+    placed = n4.merge_placement(design_2part(), PLACE_OK)
+    preview = n4.build_layout_preview(placed, geometry_for_wire())
+    wires = preview["sch"]["wires"]
+    assert len(wires) == 4
+    endpoints = {
+        (tuple(wire["points"][0]), tuple(wire["points"][1]), wire["net"])
+        for wire in wires
+    }
+    assert ((180, 400), (170, 400), "VIN") in endpoints
+    assert ((220, 400), (230, 400), "GND") in endpoints
+    assert ((280, 500), (270, 500), "VIN") in endpoints
+    assert ((320, 500), (330, 500), "GND") in endpoints
+
+
+def test_parse_visual_check_pass_and_fail() -> None:
+    verdict, errors, uncertain = n4._parse_visual_check(
+        json.dumps({"verdict": "pass", "violations": [], "uncertain": ["U1 引脚太密"]})
+    )
+    assert verdict == "pass" and errors == [] and uncertain == ["U1 引脚太密"]
+
+    verdict, errors, _ = n4._parse_visual_check(
+        json.dumps(
+            {
+                "verdict": "fail",
+                "violations": [
+                    {"rule": "L004", "where": "U1", "detail": "导线穿符号体"},
+                ],
+            }
+        )
+    )
+    assert verdict == "fail"
+    assert any("L004" in error and "导线穿符号体" in error for error in errors)
+
+
+def test_run_visual_check_prompts_read_image(tmp_path: Path) -> None:
+    def runner(system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+        assert "视觉审查员" in system_prompt
+        assert "read_image" in user_prompt
+        return '{"verdict":"fail","violations":[{"rule":"L011","where":"R1","detail":"两端不等长"}]}'
+
+    verdict, errors, _ = n4.run_visual_check(
+        runner,
+        "wiring",
+        tmp_path / "wiring.png",
+        "L001 L011",
+        tmp_path,
+    )
+    assert verdict == "fail"
+    assert any("L011" in error for error in errors)
+
+
+def test_run_visual_check_rejects_unreadable_image(tmp_path: Path) -> None:
+    def runner(system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+        return json.dumps(
+            {
+                "verdict": "pass",
+                "violations": [],
+                "uncertain": ["model does not declare image input"],
+            }
+        )
+
+    verdict, errors, uncertain = n4.run_visual_check(
+        runner, "wiring", tmp_path / "w.png", "", tmp_path
+    )
+    assert verdict == "unknown"
+    assert errors == []
+    assert any("自检无效" in item for item in uncertain)
+
+
+def _fake_geometry(design_path: Path, _project: Path) -> dict:
+    data = json.loads(Path(design_path).read_text(encoding="utf-8"))
+    return geometry_for_wire() if "sch" in data else geometry_base_for_place()
+
+
+def _fake_plan(_design_path: Path, _project: Path):
+    return True, [], {"score": 100, "errors": 0, "warnings": 0}, ""
+
+
+def test_draw_retries_when_layout_visual_check_fails(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "1")
+    state, _, out_dir = make_inputs(tmp_path)
+    runner = FakeRunner([DRAW_OK, DRAW_OK])
+    monkeypatch.setattr(
+        n4, "render_stage_preview", lambda stage, design, out, **kw: out / f"{stage}.png"
+    )
+    replies = [
+        ("fail", ["视觉审查 L008: C1 不在 10 mil 栅格"], []),
+        ("pass", [], []),
+        ("pass", [], []),
+    ]
+    checks: list[str] = []
+
+    def fake_visual(*_args, **_kwargs):
+        checks.append(_args[1])
+        return replies.pop(0)
+
+    monkeypatch.setattr(n4, "run_visual_check", fake_visual)
+
+    result = n4.draw(
+        state,
+        runner=runner,
+        vision_runner=lambda s, u, w: "",
+        geometry_fn=_fake_geometry,
+        plan_fn=_fake_plan,
+    )
+
+    assert result["status"] == "ok", result.get("error")
+    assert len(runner.calls) == 2
+    stages = [item["stage"] for item in result["geometry_report"]["visual_checks"]]
+    assert stages == ["layout", "layout", "wiring"]
+
+
+def test_draw_retries_when_wiring_visual_check_fails(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "1")
+    state, _, _ = make_inputs(tmp_path)
+    runner = FakeRunner([DRAW_OK, DRAW_OK])
+    monkeypatch.setattr(
+        n4, "render_stage_preview", lambda stage, design, out, **kw: out / f"{stage}.png"
+    )
+    replies = [
+        ("pass", [], []),
+        ("fail", ["视觉审查 L004: 导线穿过 U1 符号体"], []),
+        ("pass", [], []),
+        ("pass", [], []),
+    ]
+    monkeypatch.setattr(n4, "run_visual_check", lambda *a, **k: replies.pop(0))
+
+    result = n4.draw(
+        state,
+        runner=runner,
+        vision_runner=lambda s, u, w: "",
+        geometry_fn=_fake_geometry,
+        plan_fn=_fake_plan,
+    )
+
+    assert result["status"] == "ok", result.get("error")
+    assert len(runner.calls) == 2
+    stages = [item["stage"] for item in result["geometry_report"]["visual_checks"]]
+    assert stages == ["layout", "wiring", "layout", "wiring"]
 
 
 # ---------------------------------------------------------------------------
@@ -484,8 +719,10 @@ def test_node4_defaults_to_pro_and_max(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("CHIPFLOW_DSH_HOME", str(tmp_path))
     settings = n4._node4_settings("node4")
     assert settings.model == "deepseek-v4-pro"
-    assert settings.reasoning_effort == "max"
+    assert settings.reasoning_effort == "high"
     assert settings.max_tokens >= n4.NODE4_MAX_TOKENS
+    assert settings.request_timeout_seconds is None
+    assert n4.NODE4_AGENT_TIMEOUT_SECONDS is None
 
 
 def test_node4_profile_is_read_only_and_can_read_images() -> None:
