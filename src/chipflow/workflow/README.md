@@ -4,7 +4,7 @@
 
 **`src/chipflow/workflow`（Python 包 `chipflow.workflow`）**
 
-一句需求 + 一个 LCSC 编号 → 数据手册 PDF → 结构化事实 → 电路级 `design.json`
+一句需求 + 一个 LCSC 编号 → 数据手册 PDF → 结构化事实 → 电路级 `design.json` → `.eprj3` 原理图 + 截图
 
 `LangGraph` · `DSH Agent` · `PyMuPDF` · `easyeda-eprj3-skill`
 
@@ -23,9 +23,11 @@
 - [7. 节点 1：需求获取 + 数据手册下载](#7-节点-1需求获取--数据手册下载)
 - [8. 节点 2：数据手册结构化抽取](#8-节点-2数据手册结构化抽取)
 - [9. 节点 3：recipe 选型 + 参数化](#9-节点-3recipe-选型--参数化)
-- [10. 状态与错误语义](#10-状态与错误语义)
-- [11. 测试](#11-测试)
-- [12. 设计文档与后续](#12-设计文档与后续)
+- [10. 节点 5：build.js 构建门禁](#10-节点-5buildjs-构建门禁)
+- [11. 节点 6：截图 + 人审核](#11-节点-6截图--人审核)
+- [12. 状态与错误语义](#12-状态与错误语义)
+- [13. 测试](#13-测试)
+- [14. 设计文档与后续](#14-设计文档与后续)
 
 ---
 
@@ -33,13 +35,15 @@
 
 本目录是 ChipFlow 的 **DCDC 电源链路**实现（仓库标准路径 `src/chipflow/workflow/`）：把一句自然语言需求和一个 LCSC 器件编号，加工成下游可以继续使用的结构化设计输入。
 
-当前已落地三个节点：
+当前已落地五个节点（节点 4 的几何绘制仍未实现）：
 
 | 节点 | 一句话职责 | 是否需要模型 | 核心产物 |
 | --- | --- | --- | --- |
 | 节点 1 | 需求留档 + 下载芯片数据手册 PDF | 否（纯脚本） | `datasheet.pdf`、`meta.json` |
 | 节点 2 | 把 PDF 抽取成结构化数据手册结论 | 是（DSH Agent，profile `node2`） | `datasheet.json`、`extraction_report.json` |
 | 节点 3 | 选 recipe、落参数、生成电路级设计 | 是（DSH Agent，profile `node3`） | `recipe_plan.json`、`design.json`、`recipe_report.json` |
+| 节点 5 | 把节点 4 的几何交给 `build.js` 落盘并跑门禁 | 否（纯脚本） | `.eprj3`、`build_attempt_<n>.json` |
+| 节点 6 | 对 `.eprj3` 截图，人审核，Agent 判断回退 | 截图 / 人审 + Agent（profile `node6`） | 截图、`review_report.json` |
 
 **设计约束**（与根 README 的「古法编程」一致）：
 
@@ -48,7 +52,10 @@
 - **不猜、不补**：手册没写的内容写 `missing[]`；冲突写 `conflicts[]`；解决不了就**硬停「举手」**，不带着错误进入下一节点。
 - **边界明确**：本目录不写 `sch` / `pcb` / `board` 几何，不做 OCR，不选备选料（节点 4 负责），不替用户修改需求。
 
-> 当前形态是**三个独立的 LangGraph 子图**，通过 `langgraph.json` 分别注册为 `node1` / `node2` / `node3`，由命令行按顺序串起来；一条或多条链路合成一张总状态机的工作仍在路线图上。
+> 当前形态是**五个独立的 LangGraph 子图**，通过 `langgraph.json` 分别注册为
+> `node1` / `node2` / `node3` / `node5` / `node6`，由命令行按顺序串起来；节点 4
+> （几何绘制）尚未实现，节点 5 的输入是符合节点 4 几何契约的 `design.json`。
+> 一条或多条链路合成一张总状态机的工作仍在路线图上。
 
 ---
 
@@ -59,11 +66,18 @@ flowchart LR
     R["一句需求<br/>+ LCSC 编号"] --> N1["节点 1<br/>需求获取 + PDF 下载"]
     N1 -->|"datasheet.pdf<br/>meta.json"| N2["节点 2<br/>PDF 结构化抽取"]
     N2 -->|"datasheet.json"| N3["节点 3<br/>recipe 选型 + 参数化"]
-    N3 -->|"design.json<br/>（仅电路）"| N4["节点 4（规划中）<br/>器件标准化选型"]
+    N3 -->|"design.json<br/>（仅电路）"| N4["节点 4（未实现）<br/>原理图几何绘制"]
+    N4 -->|"design.json<br/>（含 sch 几何）"| N5["节点 5<br/>build.js 构建门禁"]
+    N5 -->|"build_report ok"| N6["节点 6<br/>截图 + 人审核"]
+    N5 -.->|"error / 低分<br/>最多 5 次"| N4
+    N6 -.->|"选型问题"| N3
+    N6 -.->|"几何问题"| N4
+    N6 -.->|"构建问题"| N5
 
     N1 -.->|"没有 LCSC<br/>最多追问 3 次"| R
     N2 -.->|"missing / conflicts"| H["硬停举手<br/>人工处理"]
     N3 -.->|"unresolved / 校验失败"| H
+    N6 -.->|"人审通过"| D["交付 .eprj3 + 截图"]
 ```
 
 每个节点的状态约定：
@@ -88,8 +102,10 @@ flowchart LR
 | `node2_extract.py` | 节点 2 子图 + CLI | 提示词、JSON 解析、schema 校验、需求冲突、本地库引脚比对、重试与举手 |
 | `recipe_prepare.py` | 节点 3 的目录生成 | 调 `recipe.js list --json`，把 recipe 摘要整理成 `recipe_catalog.json` |
 | `node3_recipe.py` | 节点 3 子图 + CLI | 提示词、`recipe_plan` 校验、recipe 合并 / custom 落盘、连通性校验、`build.js --geometry` 校验与重试 |
+| `node5_build.py` | 节点 5 子图 + CLI | 调 `build.js --schematic-only`，读四组门禁，按 R3 判定 ok / redraw / needs_human |
+| `node6_review.py` | 节点 6 子图 + CLI | 截图、人审 `interrupt()`、提示词、Agent 回退判断、`review_report.json` |
 
-三个节点各自定义自己的 State `TypedDict`（见第 10 节），通过 `work/` 目录下的 JSON 交接，不共享可变全局状态。
+五个节点各自定义自己的 State `TypedDict`（见第 12 节），通过 `work/` 目录下的 JSON 交接，不共享可变全局状态。
 
 ---
 
@@ -98,20 +114,20 @@ flowchart LR
 | 依赖 | 用途 | 说明 |
 | --- | --- | --- |
 | Python ≥ 3.11 + [uv](https://docs.astral.sh/uv/) | 运行入口与测试 | `uv sync` 按 `uv.lock` 安装 |
-| Node.js ≥ 18 | 节点 2 引脚比对、节点 3 的 recipe / build | 调用 `eda.js` / `recipe.js` / `build.js` |
-| [`easyeda-eprj3-skill`](https://github.com/easyeda/easyeda-eprj3-skill) | recipe 目录、recipe 合并、几何结构校验 | 默认找**仓库根目录**的 `easyeda-eprj3-skill/`；不在该位置时用 `CHIPFLOW_EPRJ3_SKILL` 指定 |
-| 嘉立创 EDA Pro 客户端 | 节点 2 用本地库核对引脚 | 只有引脚比对需要；未启动时加 `--no-pins` 跳过 |
-| DSH 模型凭据 | 节点 2 / 3 调模型 | 在 `.env` 里配置 `DEEPSEEK_API_KEY`；profile 从 `dsh/profiles/node2`、`dsh/profiles/node3` 复制到 DSH home |
+| Node.js ≥ 18 | 节点 2 引脚比对、节点 3 的 recipe / build、节点 5 `build.js`、节点 6 截图 | 调用 `eda.js` / `recipe.js` / `build.js` |
+| [`easyeda-eprj3-skill`](https://github.com/easyeda/easyeda-eprj3-skill) | recipe 目录、recipe 合并、几何结构校验、构建、截图 | 默认找**仓库根目录**的 `easyeda-eprj3-skill/`；不在该位置时用 `CHIPFLOW_EPRJ3_SKILL` 指定 |
+| 嘉立创 EDA Pro 客户端 | 节点 2 本地库引脚核对、节点 5 系统库构建、节点 6 截图 | 未启动时节点 2 可加 `--no-pins`；节点 5 / 6 的系统库器件与截图需要客户端 |
+| DSH 模型凭据 | 节点 2 / 3 / 6 调模型 | 在 `.env` 里配置 `DEEPSEEK_API_KEY`；profile 从 `dsh/profiles/node2`、`node3`、`node6` 复制到 DSH home |
 
 **常用环境变量**
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | DSH 调用模型的 API Key | 必填（节点 2 / 3） |
-| `CHIPFLOW_MODEL` / `DSH_MODEL` / `DEEPSEEK_MODEL` | 覆盖模型 | `deepseek-chat` |
+| `DEEPSEEK_API_KEY` | DSH 调用模型的 API Key | 必填（节点 2 / 3 / 6） |
+| `CHIPFLOW_MODEL` / `DSH_MODEL` / `DEEPSEEK_MODEL` | 覆盖模型 | `deepseek-chat`（节点 6 未设置时默认 `deepseek-flash`，用于读图） |
 | `CHIPFLOW_PROVIDER` / `DSH_PROVIDER` | 覆盖 provider | `deepseek-official` |
 | `CHIPFLOW_BASE_URL` / `DSH_BASE_URL` / `DEEPSEEK_BASE_URL` | 覆盖 API 端点 | 由 SDK 决定 |
-| `CHIPFLOW_PROFILE` | 覆盖 dsh profile | 节点 2 / 3 分别为 `node2` / `node3` |
+| `CHIPFLOW_PROFILE` | 覆盖 dsh profile | 节点 2 / 3 / 6 分别为 `node2` / `node3` / `node6` |
 | `CHIPFLOW_MAX_TOKENS` | 单次输出上限 | `12288` |
 | `CHIPFLOW_DSH_HOME` | DSH 运行时 home | 仓库下 `.dsh-home/` |
 | `CHIPFLOW_WORK_DIR` | 节点 1 产物根目录 | `work/node1` |
@@ -146,6 +162,14 @@ uv run chipflow-node2 --lcsc C42376977 --requirement "12V 转 5V 2A DCDC"
 
 # 节点 3：datasheet.json → recipe 选型 + 参数化 → design.json
 uv run chipflow-node3 --lcsc C42376977
+
+# 节点 4：几何绘制（尚未实现）；准备好含 sch 几何的 work/node4/<LCSC>/design.json 后：
+
+# 节点 5：build.js 构建 + 四组门禁 → .eprj3 / build_attempt_<n>.json
+uv run chipflow-node5 --lcsc C42376977
+
+# 节点 6：截图 + 人审（p 通过；或给修改意见由 Agent 判断回退）
+uv run chipflow-node6 --lcsc C42376977
 ```
 
 调试提示词、不调用模型：
@@ -194,6 +218,21 @@ work/
    ├─ recipe_plan.json          # agent 的选型 + 参数化计划
    ├─ design.json               # 确定性代码落成的电路级设计（无几何）
    └─ recipe_report.json        # 策略 / 重试 / 耗时 / apply 说明 / 错误
+└─ node4/<LCSC>/
+   └─ design.json               # 节点 4 产出的含 sch 几何设计（未实现）
+└─ node5/<LCSC>/
+   ├─ build_attempt_<n>.json    # 每次构建的汇总门禁报告（不覆盖旧报告）
+   ├─ build_raw_attempt_<n>.json# build.js 的原始报告
+   ├─ build_exhausted.json      # 超过 5 次时的举手记录（可选）
+   └─ attempt_<n>/
+      ├─ design.json            # 本次构建用的设计快照
+      └─ <name>.eprj3           # build.js 生成的工程
+└─ node6/<LCSC>/attempt_<n>/
+   ├─ design.json              # 节点 5 设计快照的只读副本
+   ├─ build_report.json        # 节点 5 构建报告的只读副本
+   ├─ review_packet.json       # 人审包（.eprj3 / 截图 / 分数）
+   ├─ review_report.json       # approved / rollback / clarify / failed
+   └─ screenshots/P1.png       # 原理图截图
 ```
 
 `work/node1` 可用 `--work-dir` 或 `CHIPFLOW_WORK_DIR` 覆盖；节点 2 的拆解材料目录可用 `--prepare-dir` 覆盖；节点 3 的输出目录可用 `--out-dir` 覆盖。
@@ -315,9 +354,64 @@ uv run chipflow-node3 --lcsc C42376977 --catalog-only  # 只生成 recipe 目录
 
 ---
 
-## 10. 状态与错误语义
+## 10. 节点 5：build.js 构建门禁
 
-三个节点分别定义 State（`Node1State` / `Node2State` / `Node3State`），按约定复用键名：
+**流程**（`node5_build.build()`）：
+
+1. 校验节点 4 的 `design.json` 存在且含 `sch` 几何（没有几何不消耗构建次数）。
+2. `attempt = 已有 build_attempt_*.json 的最大编号 + 1`，上限 5 次。
+3. 新建 `attempt_<n>/`，把 `design.json` 快照复制进去。
+4. 跑 `build.js --design ... --dir attempt_<n> --schematic-only --force --report ...`。
+5. 从报告读取 validate / ERC / intent / lint（+ 客户端 schDrc / audit）。
+6. 按 R3 判定 `ok` / `redraw` / `needs_human`，写 `build_attempt_<n>.json`。
+
+**阈值**：第 1–3 次要求 lint 100 分；第 4–5 次降到 70 分；validate / ERC / intent /
+lint 的 error 始终必须为 0。失败只带 `findings` 与 `redraw_suggestions` 回节点 4，
+节点 5 不做半自动修复。第 5 次仍不达标 → `needs_human`。
+
+**输出**：`work/node5/<LCSC>/{build_attempt_<n>.json, attempt_<n>/<name>.eprj3}`。
+
+**退出码**：`0` 通过；`3` 回节点 4 重画；`2` 举手交人；`1` 环境 / 输入失败。
+
+```powershell
+uv run chipflow-node5 --lcsc C42376977
+```
+
+细节见 [docs/node5-build-gate.md](../../../docs/node5-build-gate.md)。
+
+---
+
+## 11. 节点 6：截图 + 人审核
+
+**流程**（`node6_review.prepare()` → 人审 → `approve()` / `judge()`）：
+
+1. 校验节点 5 最新报告 `status=ok`，工程目录与 `.eprj3` 存在。
+2. 新建 `work/node6/<LCSC>/attempt_<n>/`，复制设计快照与构建报告。
+3. 调 `eda.js screenshot` 生成原理图截图（失败重试 1 次）。
+4. `interrupt()` 交人审：`p` 通过，或输入修改意见。
+5. 通过 → 签字交付；修改意见 → Agent（profile `node6`，只读 + 读图）判断回退目标：
+   选型 / 参数 → 节点 3，几何 / 走线 → 节点 4，构建 / 门禁 → 节点 5。
+6. Agent 输出不可用或意见无法定位 → `needs_human`，不猜。
+
+**输出**：`work/node6/<LCSC>/attempt_<n>/{screenshots/, review_packet.json,
+review_report.json}`。
+
+**退出码**：`0` 通过交付；`3` 回退；`2` 举手交人；`1` 失败。
+
+```powershell
+uv run chipflow-node6 --lcsc C42376977              # 交互人审
+uv run chipflow-node6 --lcsc C42376977 --approve    # 人已明确通过
+uv run chipflow-node6 --lcsc C42376977 --feedback "R1 和 D1 重叠"
+```
+
+细节见 [docs/node6-screenshot-review.md](../../../docs/node6-screenshot-review.md)。
+
+---
+
+## 12. 状态与错误语义
+
+五个节点分别定义 State（`Node1State` / `Node2State` / `Node3State` / `Node5State` /
+`Node6State`），按约定复用键名：
 
 | 键 | 写入节点 | 含义 |
 | --- | --- | --- |
@@ -328,15 +422,19 @@ uv run chipflow-node3 --lcsc C42376977 --catalog-only  # 只生成 recipe 目录
 | `extraction_report` | 2 | 节点 2 的校验 / 冲突 / 耗时记录 |
 | `recipe_catalog` / `recipe_plan` / `design` | 3 | recipe 目录、选型计划、电路级设计 |
 | `recipe_report` | 3 | 节点 3 的策略 / 重试 / apply / 耗时记录 |
-| `status` / `error` | 1 / 2 / 3 | 本次运行结果与可读错误 |
+| `design_path` / `attempt` | 5 | 节点 4 的设计路径与本次构建序号 |
+| `build_report` | 5 | 四组门禁、评分、findings、重画建议 |
+| `review_packet` / `review_report` | 6 | 人审包与最终审核结论 |
+| `status` / `error` | 1 / 2 / 3 / 5 / 6 | 本次运行结果与可读错误 |
 
 **「举手」不是重试**：重试只针对「输出格式 / 字段校验不过」；缺引脚、引脚冲突、需求与手册冲突、计划里缺少关键公式等情况，直接停下来等人处理。`extraction_report.json` 与 `recipe_report.json` 会保留完整的错误清单、尝试次数与耗时，便于复盘。
 
-**节点之间没有自动编排**：`langgraph.json` 把三个子图分别注册；`needs_human` / `failed` 时后续节点不会自动运行。
+**节点之间没有自动编排**：`langgraph.json` 把五个子图分别注册；`needs_human` /
+`failed` 时后续节点不会自动运行。
 
 ---
 
-## 11. 测试
+## 13. 测试
 
 ```powershell
 uv run pytest -q
@@ -352,28 +450,34 @@ uv run pytest -q
 | `tests/test_datasheet_spec.py` | `datasheet.json` schema 与验收规则 |
 | `tests/test_node2.py` | 抽取管线、JSON 容错、重试、需求 / 引脚冲突、CLI |
 | `tests/test_node3.py` | recipe 计划校验、组装、连通性、重试；3 个真实 `recipe.js` / `build.js` 集成测试 |
+| `tests/test_node5.py` | 阈值 / 门禁判定、尝试次数、findings 与重画建议；1 个真实 `build.js` 集成测试 |
+| `tests/test_node6.py` | 截图成功 / 失败、人审包、通过 / 回退 / clarify、重试、`interrupt()` 与图路由 |
 
 > `test_node3.py` 中 3 个集成测试需要 **Node.js** 和 **easyeda-eprj3-skill**；skill 不在仓库根目录时，先设置 `CHIPFLOW_EPRJ3_SKILL`，否则这 3 个测试会失败（其余测试不受影响）。
 
 ---
 
-## 12. 设计文档与后续
+## 14. 设计文档与后续
 
 节点级设计与提示词细节：
 
 - [节点 2：数据手册结构化抽取](../../../docs/node2-datasheet-extraction.md)
 - [节点 3：recipe 选型 + 参数化](../../../docs/node3-recipe-selection.md)
-- [节点 4：器件标准化选型（开发 plan）](../../../docs/node4-component-selection.md)
+- [节点 4：器件标准化（原节点 4，已并入节点 3；开发 plan）](../../../docs/node4-component-selection.md)
+- [节点 5：build.js 构建门禁](../../../docs/node5-build-gate.md)
+- [节点 6：截图 + 人审核](../../../docs/node6-screenshot-review.md)
 
 **当前边界**
 
 - 只处理**电子版 PDF**（有文本层），不处理扫描件与手写件。
 - 节点 3 只产出**电路级** `design.json`，不产出 `sch` / `pcb` / `board` 几何。
 - recipe 合并后的 symbol / footprint 适配只为通过结构校验，不代表最终封装或料号。
-- 节点 4（器件标准化选型）尚未实现；当前链路止于 `design.json`。
+- 节点 4（原理图几何绘制）尚未实现；节点 5 以「含 `sch` 几何的 `design.json`」为输入，
+  可用符合节点 4 几何契约的文件先行验证。
+- 节点 5 / 6 只构建原理图（`--schematic-only`），当前不绘制 PCB。
 
 **下一步**（与根 README 路线图一致）
 
-- [ ] 节点 4：器件标准化选型（基础库优先、库存与替代料）
-- [ ] 节点 5 及以后：几何生成与 DRC
-- [ ] 把节点 1–N 合成一条带人审门的 LangGraph 总状态机
+- [ ] 节点 4：Agent 绘制原理图几何（`sch` 几何写入 `design.json`）
+- [ ] 把节点 1–6 合成一条带人审门与回退环的 LangGraph 总状态机
+- [ ] 几何收敛后再进入 PCB 链路
