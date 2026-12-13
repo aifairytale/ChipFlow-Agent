@@ -547,6 +547,142 @@ def test_apply_plan_custom_preserves_parts(tmp_path: Path) -> None:
     assert len(design["parts"][0]["symbol"]["pins"]) == 8
 
 
+def test_apply_plan_single_block_and_no_io_connectors(tmp_path: Path) -> None:
+    """节点 3 输出只有一个 block，且不放输入/输出连接器（只用 VIN / 实际电压网络名）。"""
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": "BUCK_MOD_6P",
+                    "footprint": "SOT23-6",
+                    "value": "XXL1509-5.0",
+                    "pins": {"1": "VIN"},
+                },
+                {
+                    "id": "C1",
+                    "symbol": "CAP",
+                    "footprint": "C0603",
+                    "value": "10uF",
+                    "pins": {"1": "VIN", "2": "GND"},
+                },
+                {
+                    "id": "J1",
+                    "symbol": {
+                        "name": "HDR_2P_IN",
+                        "designator": "J",
+                        "pins": ["1:VIN", "2:GND"],
+                    },
+                    "footprint": "HDR",
+                    "value": "IN",
+                    "pins": {"1": "VIN", "2": "GND"},
+                },
+                {
+                    "id": "J2",
+                    "symbol": {
+                        "name": "HDR_2P_OUT",
+                        "designator": "J",
+                        "pins": ["1:5V", "2:GND"],
+                    },
+                    "footprint": "HDR",
+                    "value": "OUT",
+                    "pins": {"1": "5V", "2": "GND"},
+                },
+            ],
+            "blocks": [
+                {"title": "BUCK CONVERTER", "parts": ["U1", "C1"]},
+                {"title": "OUTPUT", "parts": ["J2"]},
+            ],
+            "powers": {"VIN": "up", "5V": "up", "GND": "down"},
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {pin["num"]: "VIN" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+
+    design, notes = n3.apply_plan(
+        plan, spec=spec_8pin(), lcsc=LCSC, design_path=tmp_path / "d.json"
+    )
+
+    ids = [part["id"] for part in design["parts"]]
+    assert ids == ["U1", "C1"]
+    assert design["blocks"] == [
+        {"title": "BUCK CONVERTER", "parts": ["U1", "C1"]}
+    ]
+    assert design["powers"] == {"VIN": "up", "5V": "up", "GND": "down"}
+    assert any("连接器" in item and "J1" in item for item in notes)
+    assert any("单 block" in item for item in notes)
+
+
+def test_apply_plan_recipe_blocks_collapse_to_one(tmp_path: Path) -> None:
+    """recipe 策略合并出的多个 block 也要归一为一个。"""
+
+    def split_block_applier(
+        name: str, design_path: Path, params: dict, renames: dict
+    ) -> None:
+        assert name == "buck-5v"
+        design = {
+            "name": "C42376977-design",
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": {
+                        "name": "BUCK_MOD_6P",
+                        "pins": [f"{index}:P{index}" for index in range(1, 7)],
+                    },
+                    "footprint": {
+                        "name": "BUCK_MOD_6P",
+                        "pads": [[index, 0, 0, 10, 10] for index in range(1, 7)],
+                    },
+                    "value": "XXL1509-5.0",
+                    "pins": {
+                        "1": "VIN",
+                        "2": "GND",
+                        "3": "VIN",
+                        "4": "SW",
+                        "5": "FB",
+                        "6": "5V",
+                    },
+                },
+                {
+                    "id": "R1",
+                    "symbol": "RES",
+                    "footprint": "R0603",
+                    "value": "100k",
+                    "pins": {"1": "5V", "2": "FB"},
+                },
+            ],
+            "blocks": [
+                {"title": "BUCK CONVERTER", "parts": ["U1"]},
+                {"title": "OUTPUT + FEEDBACK", "parts": ["R1"]},
+            ],
+            "powers": {"VIN": "up", "5V": "up", "GND": "down"},
+        }
+        design_path.write_text(json.dumps(design), encoding="utf-8")
+
+    design, notes = n3.apply_plan(
+        plan_recipe(),
+        spec=spec_8pin(),
+        lcsc=LCSC,
+        design_path=tmp_path / "d.json",
+        applier=split_block_applier,
+    )
+
+    assert design["blocks"] == [
+        {
+            "title": "BUCK CONVERTER",
+            "parts": [part["id"] for part in design["parts"]],
+        }
+    ]
+    assert any("单 block" in item for item in notes)
+
+
 def test_connectivity_catches_missing_recipe_periphery() -> None:
     design = {
         "parts": [
@@ -853,6 +989,14 @@ def test_apply_and_geometry_with_real_recipe(tmp_path: Path) -> None:
         design_path=design_path,
         base=skill_dir(),
     )
-    assert notes == []
+    # buck-5v 模板自带 2 个 block，节点 3 会归一为单 block（并记录说明）。
+    assert design["blocks"] == [
+        {
+            "title": "BUCK CONVERTER",
+            "parts": [part["id"] for part in design["parts"]],
+        }
+    ]
+    assert any("单 block" in item for item in notes)
+    assert [item for item in notes if "单 block" not in item] == []
     errors = n3.run_geometry_check(design_path, tmp_path / "proj")
     assert errors == [], errors
