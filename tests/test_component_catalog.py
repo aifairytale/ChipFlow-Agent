@@ -216,6 +216,61 @@ def test_net_voltage_map_uses_requirement_nominal() -> None:
     assert values["GND"] == pytest.approx(0)
 
 
+def test_net_voltage_map_derives_comp_and_freq_from_output() -> None:
+    design = _design()
+    design["parts"].extend(
+        [
+            {
+                "id": "C3",
+                "symbol": "CAP",
+                "footprint": "C0402",
+                "value": "150pF",
+                "pins": {"1": "COMP", "2": "COMP_RC"},
+            },
+            {
+                "id": "R3",
+                "symbol": "RES",
+                "footprint": "R0603",
+                "value": "100k",
+                "pins": {"1": "COMP_RC", "2": "GND"},
+            },
+            {
+                "id": "R4",
+                "symbol": "RES",
+                "footprint": "R0603",
+                "value": "100k",
+                "pins": {"1": "FREQ", "2": "GND"},
+            },
+        ]
+    )
+    values = cc._net_voltage_map(design, _spec(), "12V to 5V 3A")
+    assert values["COMP"] == pytest.approx(5)
+    assert values["COMP_RC"] == pytest.approx(5)
+    assert values["FREQ"] == pytest.approx(5)
+    # 按 5V 输出做保守降额：8V 电容不够 2×，50V 通过。
+    cap = design["parts"][-3]
+    assert (
+        cc.check_derating(
+            cap,
+            {"attributes": {"Voltage Rating": "8V"}},
+            kind="capacitor",
+            net_voltages=values,
+            spec=_spec(),
+        ).status
+        == "fail"
+    )
+    assert (
+        cc.check_derating(
+            cap,
+            {"attributes": {"Voltage Rating": "50V"}},
+            kind="capacitor",
+            net_voltages=values,
+            spec=_spec(),
+        ).status
+        == "pass"
+    )
+
+
 def test_derating_capacitor_pass_fail_unknown() -> None:
     nets = cc._net_voltage_map(_design(), _spec(), "12V to 5V 3A")
     part = {"id": "C1", "value": "22uF", "pins": {"1": "VIN", "2": "GND"}}
@@ -321,7 +376,7 @@ def test_build_catalog_rejects_out_of_stock_and_non_smt(tmp_path: Path) -> None:
                 model="CAP",
                 type_name="Multilayer Ceramic Capacitors MLCC - SMD/SMT",
                 spec="0603",
-                stock=10,
+                stock=1,
                 attrs={"Capacitance": "22uF", "Voltage Rating": "50V"},
             )
         ],
@@ -367,6 +422,42 @@ def test_build_catalog_rejects_out_of_stock_and_non_smt(tmp_path: Path) -> None:
     assert "C1" in unresolved
     assert "R2" in unresolved
     assert catalog["parts"][1]["reject_reasons"]
+
+
+def test_build_catalog_default_min_stock_two_keeps_other_candidate(tmp_path: Path) -> None:
+    assert cc.DEFAULT_MIN_STOCK == 2
+    rows = _rows()
+    rows["22uF"] = [
+        _row(
+            "C2000",
+            model="CAP_LOW",
+            type_name="Multilayer Ceramic Capacitors MLCC - SMD/SMT",
+            spec="0603",
+            stock=1,
+            attrs={"Capacitance": "22uF", "Voltage Rating": "50V"},
+        ),
+        _row(
+            "C2001",
+            model="CL10A226MQ8NR",
+            type_name="Multilayer Ceramic Capacitors MLCC - SMD/SMT",
+            spec="0603",
+            stock=2,
+            attrs={"Capacitance": "22uF", "Voltage Rating": "50V"},
+        ),
+    ]
+    catalog = cc.build_component_catalog(
+        _design(),
+        _spec(),
+        "12V to 5V 3A",
+        tmp_path / "catalog.json",
+        ic_ref="U1",
+        client=FakeCatalogClient(rows),
+        options=cc.CatalogOptions(cache_dir=None),
+    )
+    assert catalog["rules"]["min_stock"] == 2
+    c1 = next(part for part in catalog["parts"] if part["part_id"] == "C1")
+    assert [candidate["lcsc"] for candidate in c1["candidates"]] == ["C2001"]
+    assert any("库存 1 < 2" in reason for reason in c1["reject_reasons"])
 
 
 def test_build_catalog_rejects_missing_main_ic_stock(tmp_path: Path) -> None:

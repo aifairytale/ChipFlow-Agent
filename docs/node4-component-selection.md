@@ -148,7 +148,7 @@ LCSC: {lcsc}
 1. 器件类别必须匹配：resistor / capacitor / inductor / diode / led / ic / connector。
 2. 值必须匹配：`90.9k` 不能选 `90.9R`；`22uF` 不能选 `22nF`；容差/介质按需。
 3. 封装必须匹配 design（或 `package_change` 允许的兼容封装）。
-4. 库存 ≥ `min_stock`（默认 100；主 IC 默认 1）。
+4. 库存 ≥ `min_stock`（默认 2；主 IC 默认 1）。库存不足时换候选短名单里库存更充足的候选。
 5. 主 IC 的 LCSC 固定；其它 part 不允许出现候选外 LCSC。
 
 ### 4.2 评分（分低者优先）
@@ -221,7 +221,7 @@ graph.add_edge("select_components", END)   # 节点 5 接入前先到这里
 {
   "generated_at": "2026-12-12T23:00:00+08:00",
   "lcsc": "C7210174",
-  "rules": {"min_stock": 100, "quantity": 10},
+  "rules": {"min_stock": 2, "quantity": 10},
   "parts": [
     {
       "part_id": "R1",
