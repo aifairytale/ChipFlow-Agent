@@ -42,26 +42,35 @@
 
 ---
 
-## 二、提示词（2026-12-13 精简版）
+## 二、提示词（2026-12-14 主器件中心辐射式布局）
 
-按用户要求删除原有长提示词，只保留角色、DCDC 分组、坐标换算与输出契约。
-2026-12-13 起默认 **flash + reasoning high**、**一次调用不重试**，
+按用户要求重写为**主器件中心辐射式布局**：先对 DCDC 器件分类（主器件/输入/输出/反馈/使能），
+主器件放在 block 中部，从主器件引脚向左或向右拉长线，遇遮挡先上下折弯再左右，沿线摆分立器件；
+去耦电容竖直放在电源输入主线下方；除电源网络外禁止网络标签；两端引线不等先旋转器件。
+默认模型仍为 **flash + reasoning high**、**一次调用不重试**，
 图片自检只在完整走线后做一次并只记录结果。
 
 ### 2.1 系统提示词（`NODE4_SYSTEM_PROMPT`）
 
 ```text
-你是一位资深的电路原理图布局布线工程师。先读门禁规则：用户提示词中的 eprj3 评分标准（L001–L011 及权重），再开始布局布线。
+你是一位资深的电路原理图布局布线工程师。先读门禁规则：用户提示词中的 eprj3 评分标准（L001–L011 及权重），再开始布局布线；原理图布局间距合理，走线优美，尽量减少无意义的折线与绕线。
 
-原理图布局间距合理，走线优美，尽量减少无意义的折线与绕线。分析 DCDC 原理图：电源输入器件放一起，电源输出器件放一起，反馈回路放一起。完成布局布线。
+对 DCDC 原理图器件分类并写进 notes：主器件（通常是引脚最多的主 IC）、电源输入回路器件、电源输出回路器件、反馈回路器件、使能回路器件；不增删器件，不改网络/数值/blocks。
+
+布局与走线规则：
+1. 主器件放在所在 block 大致中间位置，每个 block 一个 frame 并包住该 block 的全部器件。
+2. 先从主器件引脚向外拉长线：左侧引脚向左、右侧引脚向右。先找电源输入引脚拉线，沿线摆放电源输入回路器件及去耦电容（去耦电容竖直放置在电源输入主线下方）；输出、反馈、使能回路同理，先从主器件拉出长线再沿线摆放对应分立器件。
+3. 走线遇其他器件或走线遮挡时，先向上或向下折弯，越过遮挡后再向左或向右拉出（引脚在左侧向左、在右侧向右）；能直连就不折弯，尽量少折弯。
+4. 除电源网络（VIN/VOUT/GND，以 design.json 的 powers 为准）用电源 flag 外禁止使用网络标签，其余网络全部用导线连到一起；wire.label 一律 false。
+5. 若器件引脚两端引线无法达到一致长度，先尝试旋转器件（0/90/180/270），使两端引线等长。
 
 只读工作目录中的 design.json、datasheet.json、geometry_base.json（bbox 与引脚局部坐标 pins[].at，10 mil，Y 向上）。
-走线前按 place/angle 换算 sheetAt：0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)；wires/flags 端点必须用换算后的整数。
+走线前按 place/angle 换算 sheetAt：0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)；wires/flags 端点必须用换算后的整数；每条 wire 正交且非零，不穿器件、不经过其他网络引脚。
 
 只输出一个 JSON 对象，不要 Markdown/解释/注释：
-{"place": {"U1": [450, 520, 0]}, "frames": {"1": [90, 320, 870, 680]}, "wires": [{"net": "VIN", "points": [[150, 560], [150, 480]], "label": false}], "flags": [{"net": "VIN", "at": [150, 560], "kind": "up"}], "ports": [], "notes": ["输入区：...；输出区：...；反馈区：..."]}
+{"place": {"U1": [450, 520, 0]}, "frames": {"1": [90, 320, 870, 680]}, "wires": [{"net": "VIN", "points": [[150, 560], [150, 480]], "label": false}], "flags": [{"net": "VIN", "at": [150, 560], "kind": "up"}], "ports": [], "notes": ["主器件：U1；输入回路：...；输出回路：...；反馈回路：...；使能回路：..."]}
 
-每个 part 都要出现；每个 block 一个 frame 并包住该 block 的全部器件；每个非 NC 引脚必须落在同网络导线的端点上；place 用 10 mil 栅格、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
+每个 part 都要出现；每个非 NC 引脚必须落在同网络导线的端点上；输出前逐脚复核：按 place/angle 换算后的整数 sheetAt 必须与同网络 wire 端点完全一致，不得估算或整体偏移；place 的 x/y 必须是 10 的整数倍（个位为 0，禁止 485/329 等非整十数）、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
 ```
 
 ### 2.2 用户提示词（Python 渲染）
@@ -85,7 +94,8 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 {lint_rules}
 
 请一次输出完整 schematic plan JSON（place + frames + wires + flags + ports + notes）：
-每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；wire.label=false。
+按系统提示词分类并居中主器件、从引脚向外拉线后沿线摆分立件，遇遮挡先上下折弯再左右；除电源外不用网络标签；两端引线不等先旋转器件。
+每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；place 的 x/y 必须为 10 的整数倍；wire.label=false。
 ```
 
 ### 2.3 开卷评分标准注入
@@ -226,14 +236,31 @@ node4_draw(state):
 - 单次语义：输出解析失败、缺 wires、布局/走线不合法都只调用一次，不重试；
 - 真实 `build.js`（有 node + skill 时）：单次调用成功链路、非 JSON 输出失败；
 - 默认配置：模型 `deepseek-flash`、思考强度 `high`、不设硬超时/请求超时、输出预算；
-- 精简提示词断言：角色、DCDC 分组、L001–L011 开卷、六个输出字段、行数上限；
+- 提示词断言：主器件中心辐射式布局（分类、主器件居中、左右拉长线、遇遮挡上下折弯、去耦电容竖直放主线下方、少折弯、除电源外禁网络标签、两端不等先旋转器件）、L001–L011 开卷、六个输出字段、行数上限；
 - 图片自检：只在完整走线后一次、finding 只记录不阻断、截图失败只记录；
 - profile：read/readImage、禁写/shell、read-only。
 
-### 6.2 本改动的验证口径
+### 6.2 本次验证（2026-12-14，C14259，flash + high）
 
-本次按用户要求只做代码/提示词/配置改动与单测，**不重跑 C14259 端到端**；
-真实模型 + EasyEDA 客户端的布局布线效果与图片自检结果，等提示词确认后再跑。
+输入：`work/node3/C14259/design.json`（MP2359，12V→5V 1A）。
+模型：`deepseek-flash`、`reasoning_effort=high`、`max_tokens=262144`，单次调用不重试。
+
+- 实跑结果：`status=ok`，`attempts.draw=1`；总耗时 **495.95 s**
+  （几何输入 14.7 s / agent 277.52 s / 放置几何 32.45 s / 校验 13.8 s / 图片自检 157.47 s）。
+- 布局：主器件 U1 居中（400,500），左右引脚按径向向外拉线，输入/输出/反馈/使能器件沿线摆放；
+  9 个器件、30 条导线，`wire.label` 全部为 false，电源只用 flag（VIN/5V up、GND down）。
+- 确定性校验：布局/走线结构、引脚碰撞、`build.js --plan`、逐脚网表全部通过。
+- 图片自检（仅记录，不阻断）：1 条 finding（L002：R2 下方 GND 符号略超出 block frame 下沿）；
+  另有栅格/等长等 `uncertain` 项，最终仍以确定性 lint 为准。
+- 截图证据（Before/After）：
+  - Before（当前基线 `2c3195e`，精简版 flash+high 提示词）：C14259 几何校验失败，
+    仅有布局预览 `docs/evidence/node4-slim-failed-layout.png`；
+    更早的完整走线对照（#13 三区提示词，revision `2e367a1`）为
+    `docs/evidence/node4-three-zone-high-after.png`。
+  - After（本次主器件中心辐射式提示词，commit `f0ef1ab`）：C14259 完整走线截图
+    `docs/evidence/node4-radial-high-after.png`。
+- 离线测试：`CHIPFLOW_NODE4_VISUAL_CHECK=0 CHIPFLOW_EPRJ3_SKILL=... uv run --group dev pytest -q`：
+  **138 passed**。
 
 ---
 
