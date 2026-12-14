@@ -131,7 +131,7 @@ NODE4_SYSTEM_PROMPT = """\
 只输出一个 JSON 对象，不要 Markdown/解释/注释：
 {"place": {"U1": [450, 520, 0]}, "frames": {"1": [90, 320, 870, 680]}, "wires": [{"net": "VIN", "points": [[150, 560], [150, 480]], "label": false}], "flags": [{"net": "VIN", "at": [150, 560], "kind": "up"}], "ports": [], "notes": ["主器件：U1；输入回路：...；输出回路：...；反馈回路：...；使能回路：..."]}
 
-每个 part 都要出现；每个非 NC 引脚必须落在同网络导线的端点上；输出前逐脚复核：按 place/angle 换算后的整数 sheetAt 必须与同网络 wire 端点完全一致，不得估算或整体偏移；place 用 10 mil 栅格、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
+每个 part 都要出现；每个非 NC 引脚必须落在同网络导线的端点上；输出前逐脚复核：按 place/angle 换算后的整数 sheetAt 必须与同网络 wire 端点完全一致，不得估算或整体偏移；place 的 x/y 必须是 10 的整数倍（个位为 0，禁止 485/329 等非整十数）、角度 0/90/180/270；每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false。
 """
 
 NODE4_USER_TEMPLATE = """\
@@ -154,7 +154,7 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 
 请一次输出完整 schematic plan JSON（place + frames + wires + flags + ports + notes）：
 按系统提示词分类并居中主器件、从引脚向外拉线后沿线摆分立件，遇遮挡先上下折弯再左右；除电源外不用网络标签；两端引线不等先旋转器件。
-每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；wire.label=false。
+每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；place 的 x/y 必须为 10 的整数倍；wire.label=false。
 """
 
 VISUAL_CHECK_SYSTEM_PROMPT = """\

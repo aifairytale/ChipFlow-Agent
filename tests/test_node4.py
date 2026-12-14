@@ -343,6 +343,7 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         "VIN/VOUT/GND",
         "一致长度",
         "旋转器件",
+        "10 的整数倍",
         "布局布线",
         "sheetAt",
         "place",
