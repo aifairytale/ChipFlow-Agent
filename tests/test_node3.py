@@ -683,6 +683,46 @@ def test_apply_plan_recipe_blocks_collapse_to_one(tmp_path: Path) -> None:
     assert any("单 block" in item for item in notes)
 
 
+def test_apply_plan_drops_ns_optional_parts(tmp_path: Path) -> None:
+    plan = {
+        "strategy": "custom",
+        "topology": "buck",
+        "custom_design": {
+            "parts": [
+                {
+                    "id": "U1",
+                    "symbol": "BUCK_MOD_6P",
+                    "footprint": "SOT23-6",
+                    "value": "XXL1509-5.0",
+                    "pins": {"1": "VIN"},
+                },
+                {
+                    "id": "C6",
+                    "symbol": "CAP",
+                    "footprint": "C0603",
+                    "value": "NS",
+                    "pins": {"1": "COMP", "2": "GND"},
+                },
+            ],
+            "blocks": [{"title": "BUCK", "parts": ["U1", "C6"]}],
+            "powers": {"VIN": "up", "GND": "down"},
+        },
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {pin["num"]: "GND" for pin in spec_8pin()["pins"]},
+        },
+        "unresolved": [],
+    }
+    design, notes = n3.apply_plan(
+        plan, spec=spec_8pin(), lcsc=LCSC, design_path=tmp_path / "d.json"
+    )
+    assert [part["id"] for part in design["parts"]] == ["U1"]
+    assert design["blocks"] == [{"title": "BUCK", "parts": ["U1"]}]
+    assert any("不贴装" in item and "C6" in item for item in notes)
+
+
 def test_connectivity_catches_missing_recipe_periphery() -> None:
     design = {
         "parts": [

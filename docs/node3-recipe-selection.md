@@ -115,6 +115,7 @@
   实际电压（如 `5V`、`3V3`）。
 - 连通性校验：每个非 NC 网络至少 2 个引脚；手册 `app_circuit` 明确连接的引脚
   必须有外围器件。
+- 标注为 `NS` / `DNP` / `NC` 的可选不贴装器件在落盘前剔除，不进入 BOM 与候选目录。
 - `unresolved[]` 非空、器件无 LCSC、连通性不过 → 硬停“举手”，不进入节点 4。
 
 ---
@@ -424,7 +425,7 @@ graph.add_edge("select", END)   # 节点 4 接入前先到这里
 - `tests/test_component_select.py`：选型计划校验（漏选、候选外料号、主 IC 换型、
   几何、unresolved、封装变更、改值）、design 应用、BOM、离线模式、最终校验。
 
-当前全量测试：`pytest -q` → **134 passed**（离线，不联网）。
+当前全量测试：`pytest -q` → **135 passed**（离线，不联网）。
 
 ### 6.2 真实器件实测
 

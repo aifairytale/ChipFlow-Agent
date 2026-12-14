@@ -1036,6 +1036,31 @@ def apply_plan(
             raise ApplyError(f"parameterization.target={target!r} 在 design.parts 里找不到。")
         part["value"] = str(item.get("value"))
 
+    # 手册标注 NS / DNP / NC 的可选不贴装器件不进入 BOM 与候选目录。
+    _NS_VALUES = {"NS", "DNP", "NC", "N/C", "不装", "不贴装"}
+    dropped_ns = [
+        str(part.get("id"))
+        for part in design.get("parts") or []
+        if isinstance(part, dict)
+        and part.get("id")
+        and str(part.get("value") or "").strip().upper() in _NS_VALUES
+    ]
+    if dropped_ns:
+        design["parts"] = [
+            part
+            for part in design.get("parts") or []
+            if not (
+                isinstance(part, dict)
+                and str(part.get("value") or "").strip().upper() in _NS_VALUES
+            )
+        ]
+        for block in design.get("blocks") or []:
+            if isinstance(block, dict) and isinstance(block.get("parts"), list):
+                block["parts"] = [
+                    item for item in block["parts"] if str(item) not in dropped_ns
+                ]
+        notes.append("已忽略标注为不贴装（NS/DNP）的可选器件：" + ", ".join(dropped_ns))
+
     notes.extend(_normalize_passive_footprints(design, ic_ref=ref))
 
     removed_connectors = _strip_io_connectors(design)
