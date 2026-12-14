@@ -907,6 +907,75 @@ def test_select_offline_mode_keeps_inline_parts(tmp_path: Path) -> None:
     assert "symbol" in by_id["C1"]
 
 
+def test_prompt_allows_web_search_and_read_image_but_keeps_ic_lock() -> None:
+    assert "web_search" in n3.SYSTEM_PROMPT
+    assert "read_image" in n3.SYSTEM_PROMPT
+    assert "ic_binding.lcsc" in n3.SYSTEM_PROMPT
+    assert "datasheet.json.part.lcsc" in n3.SYSTEM_PROMPT
+    prompt = n3.build_user_prompt(
+        lcsc=LCSC,
+        requirement="12V to 5V 2A DCDC",
+        datasheet_path="d.json",
+        catalog_path="c.json",
+        design_base_path="base.json",
+        recipe_names=["buck-5v"],
+        pages_path="/tmp/pages",
+    )
+    assert "web_search" in prompt
+    assert "/tmp/pages" in prompt
+
+
+def test_select_materializes_node2_pages_for_image_recognition(tmp_path: Path) -> None:
+    work = make_node2(tmp_path)
+    pages = tmp_path / "node2" / LCSC / "pages"
+    pages.mkdir(parents=True)
+    (pages / "page-001.png").write_bytes(b"fake-png")
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner([json.dumps(plan_recipe()), json.dumps(selection)])
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
+    )
+    assert result["status"] == "ok"
+    out_pages = tmp_path / "out" / LCSC / "pages"
+    assert (out_pages / "page-001.png").is_file()
+    assert str(out_pages.resolve()) in runner.calls[0]
+    assert "web_search" in runner.calls[0]
+    assert result["recipe_report"]["pages_path"] == str(out_pages.resolve())
+
+
+def test_node3_profile_enables_web_and_image_without_shell_or_writes() -> None:
+    profile = (
+        Path(__file__).resolve().parents[1]
+        / "dsh"
+        / "profiles"
+        / "node3"
+        / "cordis.patch.yml"
+    )
+    text = profile.read_text(encoding="utf-8")
+    assert "readImage: true" in text
+    for plugin in (
+        "@deepseek-ai/dsh-web",
+        "@deepseek-ai/dsh-web-deepseek-api",
+        "@deepseek-ai/dsh-tool-web",
+    ):
+        assert plugin in text
+    for disabled in (
+        "persistent-pwsh",
+        "persistent-bash",
+        "terminal-pwsh",
+        "terminal-bash",
+    ):
+        assert f"- id: {disabled}\n  disabled: true" in text
+    assert "write: false" in text
+    assert "edit: false" in text
+    assert "mode: read-only" in text
+
+
 # ---------------------------------------------------------------------------
 # 真实 recipe / build.js（需要 node；离线）
 # ---------------------------------------------------------------------------
