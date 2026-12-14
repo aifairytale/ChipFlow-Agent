@@ -243,6 +243,30 @@ def test_fallback_missing_devices_keeps_selection_without_alternative() -> None:
 
 
 
+def test_fallback_low_stock_selections_switches_non_ic_only() -> None:
+    plan = _plan()
+    catalog = _catalog()
+    catalog["parts"][1]["candidates"][0]["stock"] = 2
+    catalog["parts"][0]["candidates"][0]["stock"] = 1
+    updated, notes = cs.fallback_low_stock_selections(
+        plan, design=_design(), catalog=catalog, ic_ref="U1"
+    )
+    selections = {item["part_id"]: item for item in updated["selections"]}
+    # 非主 IC 库存低于目标数量 10：换用库存更充足的 C2002，并记录封装变化。
+    assert selections["C1"]["lcsc"] == "C2002"
+    assert selections["C1"]["package_change"]["from"] == "0603"
+    assert selections["C1"]["package_change"]["to"] == "1206"
+    assert "库存不足" in selections["C1"]["reason"]
+    # 主 IC 即使库存偏低也锁定不换。
+    assert selections["U1"]["lcsc"] == LCSC
+    assert notes
+
+
+def test_selection_prompt_mentions_min_stock_two_and_switching_candidates() -> None:
+    assert "min_stock=2" in cs.SYSTEM_PROMPT
+    assert "库存更充足" in cs.SYSTEM_PROMPT
+
+
 def test_selection_plan_rejects_geometry_and_unresolved() -> None:
     plan = _plan(sch={})
     errors = cs.validate_selection_plan(

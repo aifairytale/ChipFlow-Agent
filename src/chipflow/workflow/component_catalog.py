@@ -37,7 +37,8 @@ JLC_SEARCH_ENDPOINT = (
 )
 LCSC_DETAIL_ENDPOINT = "https://wmsc.lcsc.com/ftps/wm/product/detail"
 DEFAULT_CACHE_TTL_SECONDS = 7 * 24 * 3600
-DEFAULT_MIN_STOCK = 100
+# 被动件最低库存（已授权放宽到 2；候选库存不足时换用短名单里库存更充足的候选）。
+DEFAULT_MIN_STOCK = 2
 DEFAULT_MAIN_IC_MIN_STOCK = 1
 DEFAULT_QUANTITY = 10
 DEFAULT_MAX_CANDIDATES = 8
@@ -404,6 +405,10 @@ def _net_voltage_map(
         elif upper in {"EN", "SS", "PG", "PGOOD"}:
             candidates = [value for value in (vin_nominal, vout_voltage) if value]
             values[name] = max(candidates) if candidates else None
+        elif upper in {"COMP", "COMP_RC", "FREQ"}:
+            # 补偿 / 设频节点不是功率网，不要求真实工作电压；按输出电压做保守降额
+            #（COMP 内部钳位约 2.6V）。推导不出输出时退回输入电压，避免漏掉耐压校验。
+            values[name] = vout_voltage if vout_voltage is not None else vin_nominal
         else:
             values[name] = None
     return values

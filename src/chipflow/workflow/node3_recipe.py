@@ -1710,6 +1710,14 @@ def select(
     if selection_plan is None:  # pragma: no cover - selection_ok 保证非空
         return finish("failed", "内部错误：bom_plan 为空。", {})
 
+    selection_plan, stock_fallbacks = component_select.fallback_low_stock_selections(
+        selection_plan,
+        design=design,
+        catalog=component_catalog_data,
+        ic_ref=ic_ref,
+    )
+    report["selection_fallbacks"] = list(stock_fallbacks)
+
     # 官方库器件名（ic 与 symbol/footprint 互斥）；客户端不可用 → 离线模式。
     selected_codes = [
         str(item.get("lcsc") or "").strip().upper()
@@ -1753,7 +1761,7 @@ def select(
             devices=devices,
             resolver=active_client,
         )
-        report["selection_fallbacks"] = fallback_notes
+        report["selection_fallbacks"] = list(stock_fallbacks) + list(fallback_notes)
         if fallback_notes:
             fallback_errors = component_select.validate_selection_plan(
                 selection_plan,
@@ -1973,7 +1981,7 @@ def main(argv: list[str] | None = None) -> int:
         "--min-stock",
         type=int,
         default=component_catalog.DEFAULT_MIN_STOCK,
-        help="被动件最低库存（默认 100）",
+        help=f"被动件最低库存（默认 {component_catalog.DEFAULT_MIN_STOCK}）",
     )
     parser.add_argument(
         "--quantity",
