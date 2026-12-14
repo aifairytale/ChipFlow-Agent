@@ -320,15 +320,29 @@ def test_merge_wiring_removes_all_net_labels() -> None:
 
 
 def test_prompts_are_concise_and_keep_output_contract() -> None:
-    """精简提示词：角色/任务 + L001–L011 开卷 + 完整输出契约。"""
+    """精简提示词：主器件中心辐射式布局 + L001–L011 开卷 + 完整输出契约。"""
     prompt = n4.NODE4_SYSTEM_PROMPT
     for text in (
         "资深的电路原理图布局布线工程师",
         "L001–L011",
         "减少无意义的折线与绕线",
-        "电源输入器件放一起",
-        "电源输出器件放一起",
-        "反馈回路放一起",
+        "主器件",
+        "引脚最多",
+        "电源输入回路器件",
+        "电源输出回路器件",
+        "反馈回路器件",
+        "使能回路器件",
+        "大致中间位置",
+        "左侧引脚向左",
+        "右侧引脚向右",
+        "向上或向下折弯",
+        "少折弯",
+        "去耦电容",
+        "竖直放置",
+        "网络标签",
+        "VIN/VOUT/GND",
+        "一致长度",
+        "旋转器件",
         "布局布线",
         "sheetAt",
         "place",
@@ -340,13 +354,13 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         "wire.label",
     ):
         assert text in prompt
-    assert "目标 lint 100/100" not in prompt
     assert "三区" not in prompt
     assert "超时" not in prompt and "1200" not in prompt
     assert "{lint_rules}" in n4.NODE4_USER_TEMPLATE
     assert "eprj3 评分标准" in n4.NODE4_USER_TEMPLATE
-    # 提示词保持精简：系统提示词不超过 20 行。
-    assert len(prompt.strip().splitlines()) <= 20
+    assert "主器件" in n4.NODE4_USER_TEMPLATE
+    # 提示词保持精简：系统提示词不超过 24 行。
+    assert len(prompt.strip().splitlines()) <= 24
 
 
 def test_open_book_lint_rules_are_loaded_and_injected() -> None:
