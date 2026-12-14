@@ -240,10 +240,27 @@ node4_draw(state):
 - 图片自检：只在完整走线后一次、finding 只记录不阻断、截图失败只记录；
 - profile：read/readImage、禁写/shell、read-only。
 
-### 6.2 本改动的验证口径
+### 6.2 本次验证（2026-12-14，C14259，flash + high）
 
-本次按用户要求只做代码/提示词/配置改动与单测，**不重跑 C14259 端到端**；
-真实模型 + EasyEDA 客户端的布局布线效果与图片自检结果，等提示词确认后再跑。
+输入：`work/node3/C14259/design.json`（MP2359，12V→5V 1A）。
+模型：`deepseek-flash`、`reasoning_effort=high`、`max_tokens=262144`，单次调用不重试。
+
+- 实跑结果：`status=ok`，`attempts.draw=1`；总耗时 **495.95 s**
+  （几何输入 14.7 s / agent 277.52 s / 放置几何 32.45 s / 校验 13.8 s / 图片自检 157.47 s）。
+- 布局：主器件 U1 居中（400,500），左右引脚按径向向外拉线，输入/输出/反馈/使能器件沿线摆放；
+  9 个器件、30 条导线，`wire.label` 全部为 false，电源只用 flag（VIN/5V up、GND down）。
+- 确定性校验：布局/走线结构、引脚碰撞、`build.js --plan`、逐脚网表全部通过。
+- 图片自检（仅记录，不阻断）：1 条 finding（L002：R2 下方 GND 符号略超出 block frame 下沿）；
+  另有栅格/等长等 `uncertain` 项，最终仍以确定性 lint 为准。
+- 截图证据（Before/After）：
+  - Before（当前基线 `2c3195e`，精简版 flash+high 提示词）：C14259 几何校验失败，
+    仅有布局预览 `docs/evidence/node4-slim-failed-layout.png`；
+    更早的完整走线对照（#13 三区提示词，revision `2e367a1`）为
+    `docs/evidence/node4-three-zone-high-after.png`。
+  - After（本次主器件中心辐射式提示词，commit `f0ef1ab`）：C14259 完整走线截图
+    `docs/evidence/node4-radial-high-after.png`。
+- 离线测试：`CHIPFLOW_NODE4_VISUAL_CHECK=0 CHIPFLOW_EPRJ3_SKILL=... uv run --group dev pytest -q`：
+  **138 passed**。
 
 ---
 
