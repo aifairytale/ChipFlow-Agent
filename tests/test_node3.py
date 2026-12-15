@@ -271,6 +271,20 @@ def fake_applier(name: str, design_path: Path, params: dict, renames: dict) -> N
     design_path.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
 
 
+def fake_split_block_applier(
+    name: str, design_path: Path, params: dict, renames: dict
+) -> None:
+    """模拟 recipe 合并后出现多个 block（应被代码校验拒绝）。"""
+    fake_applier(name, design_path, params, renames)
+    design = json.loads(design_path.read_text(encoding="utf-8"))
+    part_ids = [part["id"] for part in design["parts"]]
+    design["blocks"] = [
+        {"title": "BUCK CONVERTER", "parts": part_ids[:3]},
+        {"title": "OUTPUT + FEEDBACK", "parts": part_ids[3:]},
+    ]
+    design_path.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
+
+
 def make_node2(tmp_path: Path, spec: dict | None = None) -> Path:
     work = tmp_path / "work"
     target = work / LCSC
@@ -301,6 +315,49 @@ def state_for(work: Path, tmp_path: Path) -> dict:
 # ---------------------------------------------------------------------------
 def test_valid_recipe_plan_passes() -> None:
     assert n3.validate_plan(plan_recipe(), spec=spec_8pin(), catalog=catalog_stub()) == []
+
+
+def test_custom_plan_requires_exactly_one_block() -> None:
+    plan = plan_recipe()
+    plan["strategy"] = "custom"
+    plan["base_recipes"] = []
+    plan["parameterization"] = []
+    plan["expect"] = {}
+    plan["custom_design"] = {
+        "parts": [{"id": "U1", "symbol": "BUCK_MOD_6P", "pins": {"1": "VIN"}}],
+        "blocks": [
+            {"title": "BUCK CONVERTER", "parts": ["U1"]},
+            {"title": "OUTPUT", "parts": ["U1"]},
+        ],
+        "powers": {"VIN": "up", "GND": "down"},
+    }
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("只能有一个 block" in item and "2 个" in item for item in errors)
+
+    plan["custom_design"]["blocks"] = []
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert any("只能有一个 block" in item and "0 个" in item for item in errors)
+
+    plan["custom_design"]["blocks"] = [{"title": "BUCK CONVERTER", "parts": ["U1"]}]
+    errors = n3.validate_plan(plan, spec=spec_8pin(), catalog=catalog_stub())
+    assert not any("只能有一个 block" in item for item in errors)
+
+
+def test_recipe_plan_rejects_multi_block_recipe() -> None:
+    catalog = catalog_stub()
+    catalog["recipes"][0]["blocks"] = ["BUCK CONVERTER", "OUTPUT + FEEDBACK"]
+    errors = n3.validate_plan(plan_recipe(), spec=spec_8pin(), catalog=catalog)
+    assert any("只能有一个 block" in item and "2 个" in item for item in errors)
+
+    two_recipes = plan_recipe()
+    two_recipes["base_recipes"] = [
+        {"name": "buck-5v", "params": {}, "net_renames": {}},
+        {"name": "ldo-3v3", "params": {}, "net_renames": {}},
+    ]
+    errors = n3.validate_plan(
+        two_recipes, spec=spec_8pin(), catalog=catalog_stub()
+    )
+    assert any("只能有一个 block" in item and "2 个" in item for item in errors)
 
 
 def test_unknown_recipe_rejected() -> None:
@@ -457,7 +514,7 @@ def test_apply_plan_replaces_unresolvable_ic_footprint(tmp_path: Path) -> None:
                     "pins": {"1": "VIN"},
                 }
             ],
-            "blocks": [],
+            "blocks": [{"title": "BUCK", "parts": ["U1"]}],
         },
         "ic_binding": {
             "ref": "U1",
@@ -497,7 +554,7 @@ def test_apply_plan_maps_unknown_passive_footprints(tmp_path: Path) -> None:
                     "pins": {"1": "VIN", "2": "GND"},
                 },
             ],
-            "blocks": [],
+            "blocks": [{"title": "BUCK", "parts": ["U1", "C1A"]}],
         },
         "ic_binding": {
             "ref": "U1",
@@ -592,8 +649,7 @@ def test_apply_plan_single_block_and_no_io_connectors(tmp_path: Path) -> None:
                 },
             ],
             "blocks": [
-                {"title": "BUCK CONVERTER", "parts": ["U1", "C1"]},
-                {"title": "OUTPUT", "parts": ["J2"]},
+                {"title": "BUCK CONVERTER", "parts": ["U1", "C1", "J1", "J2"]},
             ],
             "powers": {"VIN": "up", "5V": "up", "GND": "down"},
         },
@@ -620,67 +676,18 @@ def test_apply_plan_single_block_and_no_io_connectors(tmp_path: Path) -> None:
     assert any("单 block" in item for item in notes)
 
 
-def test_apply_plan_recipe_blocks_collapse_to_one(tmp_path: Path) -> None:
-    """recipe 策略合并出的多个 block 也要归一为一个。"""
-
-    def split_block_applier(
-        name: str, design_path: Path, params: dict, renames: dict
-    ) -> None:
-        assert name == "buck-5v"
-        design = {
-            "name": "C42376977-design",
-            "parts": [
-                {
-                    "id": "U1",
-                    "symbol": {
-                        "name": "BUCK_MOD_6P",
-                        "pins": [f"{index}:P{index}" for index in range(1, 7)],
-                    },
-                    "footprint": {
-                        "name": "BUCK_MOD_6P",
-                        "pads": [[index, 0, 0, 10, 10] for index in range(1, 7)],
-                    },
-                    "value": "XXL1509-5.0",
-                    "pins": {
-                        "1": "VIN",
-                        "2": "GND",
-                        "3": "VIN",
-                        "4": "SW",
-                        "5": "FB",
-                        "6": "5V",
-                    },
-                },
-                {
-                    "id": "R1",
-                    "symbol": "RES",
-                    "footprint": "R0603",
-                    "value": "100k",
-                    "pins": {"1": "5V", "2": "FB"},
-                },
-            ],
-            "blocks": [
-                {"title": "BUCK CONVERTER", "parts": ["U1"]},
-                {"title": "OUTPUT + FEEDBACK", "parts": ["R1"]},
-            ],
-            "powers": {"VIN": "up", "5V": "up", "GND": "down"},
-        }
-        design_path.write_text(json.dumps(design), encoding="utf-8")
-
-    design, notes = n3.apply_plan(
-        plan_recipe(),
-        spec=spec_8pin(),
-        lcsc=LCSC,
-        design_path=tmp_path / "d.json",
-        applier=split_block_applier,
-    )
-
-    assert design["blocks"] == [
-        {
-            "title": "BUCK CONVERTER",
-            "parts": [part["id"] for part in design["parts"]],
-        }
-    ]
-    assert any("单 block" in item for item in notes)
+def test_apply_plan_recipe_rejects_multiple_blocks(tmp_path: Path) -> None:
+    """recipe 合并出的多个 block 不再悄悄合并，必须报错提示 agent。"""
+    with pytest.raises(n3.ApplyError) as excinfo:
+        n3.apply_plan(
+            plan_recipe(),
+            spec=spec_8pin(),
+            lcsc=LCSC,
+            design_path=tmp_path / "d.json",
+            applier=fake_split_block_applier,
+        )
+    assert "只能有一个 block" in str(excinfo.value)
+    assert "2 个" in str(excinfo.value)
 
 
 def test_apply_plan_drops_ns_optional_parts(tmp_path: Path) -> None:
@@ -832,6 +839,69 @@ def test_select_retries_after_plan_validation_error(tmp_path: Path) -> None:
     assert result["recipe_report"]["attempts"] == 2
     assert len(runner.calls) == 3
     assert "错误如下" in runner.calls[1]
+
+
+def test_select_retries_with_one_block_hint(tmp_path: Path) -> None:
+    """plan 校验发现多个 block 时，重试提示必须包含「只能有一个 block」。"""
+    work = make_node2(tmp_path)
+    bad = plan_recipe()
+    bad["strategy"] = "custom"
+    bad["base_recipes"] = []
+    bad["parameterization"] = []
+    bad["expect"] = {}
+    bad["custom_design"] = {
+        "parts": [{"id": "U1", "symbol": "BUCK_MOD_6P", "pins": {"1": "VIN"}}],
+        "blocks": [
+            {"title": "BUCK CONVERTER", "parts": ["U1"]},
+            {"title": "OUTPUT", "parts": ["U1"]},
+        ],
+        "powers": {"VIN": "up", "GND": "down"},
+    }
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    runner = FakeRunner(
+        [json.dumps(bad), json.dumps(plan_recipe()), json.dumps(selection)]
+    )
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=fake_applier,
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_report"]["attempts"] == 2
+    assert "只能有一个 block" in runner.calls[1]
+
+
+def test_select_retries_after_multi_block_recipe_generation(tmp_path: Path) -> None:
+    """recipe 生成出多个 block 时，错误要作为重试提示回给 agent。"""
+    work = make_node2(tmp_path)
+    selection = _selection_for_ids(["C1", "U1", "L1", "R1", "R2", "C2"])
+    calls = {"count": 0}
+
+    def flaky_applier(name: str, design_path: Path, params: dict, renames: dict) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            fake_split_block_applier(name, design_path, params, renames)
+        else:
+            fake_applier(name, design_path, params, renames)
+
+    runner = FakeRunner(
+        [json.dumps(plan_recipe()), json.dumps(plan_recipe()), json.dumps(selection)]
+    )
+    result = n3.select(
+        state_for(work, tmp_path),
+        runner=runner,
+        catalog_builder=fake_catalog_builder,
+        applier=flaky_applier,
+        component_catalog_builder=_fake_component_catalog,
+        component_client=FakeComponentClient(),
+    )
+    assert result["status"] == "ok"
+    assert result["recipe_report"]["attempts"] == 2
+    assert "只能有一个 block" in runner.calls[1]
+    assert result["design"]["blocks"] and len(result["design"]["blocks"]) == 1
 
 
 def test_select_unresolved_needs_human(tmp_path: Path) -> None:
@@ -1036,7 +1106,7 @@ def test_apply_8pin_ic_and_geometry_with_real_recipe(tmp_path: Path) -> None:
     plan = {
         "strategy": "recipe",
         "topology": "buck",
-        "base_recipes": [{"name": "buck-5v"}],
+        "base_recipes": [{"name": "ldo-ams1117-3v3"}],
         "ic_binding": {
             "ref": "U1",
             "lcsc": LCSC,
@@ -1062,6 +1132,9 @@ def test_apply_8pin_ic_and_geometry_with_real_recipe(tmp_path: Path) -> None:
         base=skill_dir(),
     )
     assert notes
+    u1 = next(part for part in design["parts"] if part["id"] == "U1")
+    assert len(u1["symbol"]["pins"]) == 8
+    assert len(design["blocks"]) == 1
     errors = n3.run_geometry_check(design_path, tmp_path / "proj")
     assert errors == [], errors
 
@@ -1091,6 +1164,41 @@ def test_apply_and_geometry_with_real_recipe(tmp_path: Path) -> None:
         },
         "unresolved": [],
     }
+    # buck-5v 模板自带 2 个 block，现在由代码硬校验拒绝并提示「只能有一个 block」。
+    with pytest.raises(n3.ApplyError) as excinfo:
+        n3.apply_plan(
+            plan,
+            spec=spec,
+            lcsc=LCSC,
+            design_path=design_path,
+            base=skill_dir(),
+        )
+    assert "只能有一个 block" in str(excinfo.value)
+
+
+@pytest.mark.skipif(not NODE_AVAILABLE, reason="需要 node 才能跑 recipe.js / build.js")
+def test_apply_and_geometry_with_real_single_block_recipe(tmp_path: Path) -> None:
+    design_path = tmp_path / "design.json"
+    spec = spec_6pin()
+    plan = {
+        "strategy": "recipe",
+        "topology": "buck",
+        "base_recipes": [{"name": "ldo-ams1117-3v3"}],
+        "ic_binding": {
+            "ref": "U1",
+            "lcsc": LCSC,
+            "device": "XXL1509-5.0",
+            "pins": {
+                "1": "VIN",
+                "2": "GND",
+                "3": "VIN",
+                "4": "SW_PHASE",
+                "5": "FB",
+                "6": "5V",
+            },
+        },
+        "unresolved": [],
+    }
     design, notes = n3.apply_plan(
         plan,
         spec=spec,
@@ -1098,14 +1206,12 @@ def test_apply_and_geometry_with_real_recipe(tmp_path: Path) -> None:
         design_path=design_path,
         base=skill_dir(),
     )
-    # buck-5v 模板自带 2 个 block，节点 3 会归一为单 block（并记录说明）。
     assert design["blocks"] == [
         {
-            "title": "BUCK CONVERTER",
+            "title": "AMS1117-3.3 LDO",
             "parts": [part["id"] for part in design["parts"]],
         }
     ]
-    assert any("单 block" in item for item in notes)
-    assert [item for item in notes if "单 block" not in item] == []
+    assert not any("单 block" in item for item in notes)
     errors = n3.run_geometry_check(design_path, tmp_path / "proj")
     assert errors == [], errors
