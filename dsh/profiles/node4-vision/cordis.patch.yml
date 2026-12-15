@@ -1,0 +1,22 @@
+# node4 视觉自检：只读 + read_image，不写文件、不执行 shell、不联网
+# - 视觉审查只根据完整走线截图与 L001–L011 评分标准输出 verdict/violations
+# - 绘图阶段的联网/读图/lint.js 自检在 node4 profile；视觉自检用独立只读 profile，
+#   避免审查员被联网/shell 工具带偏或拉长耗时
+- id: persistent-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()

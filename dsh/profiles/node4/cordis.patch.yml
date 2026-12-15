@@ -1,16 +1,28 @@
-# node4 原理图几何绘制：只读电路/手册/几何文本 + 读图，不写文件、不执行 shell、不联网
+# node4 原理图几何绘制：只读输入 + 读图 + 联网搜索/读参考图 + 自检 shell
 # - 输入是节点 3 的 design.json、datasheet.json，以及 Python 预生成的
-#   geometry_base.json / geometry_placed.json（build.js --geometry 的引脚坐标）
-# - 输出由 agent 一次性写在 final_response 里，由 Python 校验并落盘 design.json
-# - read + read_image + working_directory：几何必须按实际引脚坐标落线，手册图只读
-- id: persistent-pwsh
-  disabled: true
+#   geometry_base.json / geometry_placed.json（build.js --geometry 的引脚坐标）；
+#   节点 2/3 的手册页面图会复制到工作目录 pages/ 供 read_image 参考
+# - 输出由 agent 一次性写在 final_response 里，由 Python 校验并落盘 design.json；
+#   最终 JSON 输出契约（place/frames/wires/flags/ports/notes）不变
+# - 联网：web_search / web_fetch（DeepSeek Search API + 本地 HTTP 抓取），用于绘图前
+#   搜索人类原理图布局布线画法与参考设计；read_image 可查看手册页面图/参考图
+# - shell：仅 Windows PowerShell（persistent-pwsh + terminal-pwsh）；sandbox 为
+#   workspace-write，只允许在工作目录写 .selfcheck/ 临时文件并运行 lint.js 自检；
+#   write/edit 文件工具保持关闭，仍由 Python 校验并落盘
 - id: persistent-bash
-  disabled: true
-- id: terminal-pwsh
   disabled: true
 - id: terminal-bash
   disabled: true
+- id: persistent-pwsh
+  config:
+    timeoutMs: 300000
+    description: |-
+      Run commands in a PowerShell shell (Windows).
+      * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+      * In node4 this shell is for schematic self-check and temporary files: write the candidate plan to .selfcheck/plan.json and run `node lint.js .selfcheck/plan.json`.
+      * You may download reference schematic images from web_search results into .selfcheck/ with Invoke-WebRequest and inspect them with read_image.
+      * Do not modify design.json, datasheet.json, requirement.json, geometry_base.json or pages/; only write under .selfcheck/.
+      * Final answer must still be only the schematic plan JSON (place/frames/wires/flags/ports/notes).
 - id: tool-fs
   config:
     read: true
@@ -19,5 +31,26 @@
     edit: false
 - id: sandbox-policy
   config:
-    mode: read-only
+    mode: workspace-write
     workspaceRoot: !!js process.cwd()
+- insert:
+    - id: web
+      name: '@deepseek-ai/dsh-web'
+      config:
+        searchProvider: deepseek-search-api
+        fetchProvider: http
+    - id: web-search-deepseek
+      name: '@deepseek-ai/dsh-web-search-deepseek'
+      config:
+        apiKeyEnv: DEEPSEEK_API_KEY
+    - id: web-deepseek-api
+      name: '@deepseek-ai/dsh-web-deepseek-api'
+    - id: web-fetch-http
+      name: '@deepseek-ai/dsh-web-fetch-http'
+    - id: tool-web
+      name: '@deepseek-ai/dsh-tool-web'
+      config:
+        search: true
+        fetch: true
+        searchTimeoutMs: 60000
+        fetchTimeoutMs: 60000

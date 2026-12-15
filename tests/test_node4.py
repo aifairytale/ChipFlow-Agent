@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -320,7 +322,7 @@ def test_merge_wiring_removes_all_net_labels() -> None:
 
 
 def test_prompts_are_concise_and_keep_output_contract() -> None:
-    """精简提示词：主器件中心辐射式布局 + L001–L011 开卷 + 完整输出契约。"""
+    """精简提示词：主器件中心辐射式布局 + 开卷门禁 + 联网/读图/自检 + 完整输出契约。"""
     prompt = n4.NODE4_SYSTEM_PROMPT
     for text in (
         "资深的电路原理图布局布线工程师",
@@ -353,11 +355,21 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         "ports",
         "notes",
         "wire.label",
+        "web_search",
+        "read_image",
+        "lint.js",
+        ".selfcheck/plan.json",
+        "开卷",
     ):
         assert text in prompt
     assert "三区" not in prompt
     assert "超时" not in prompt and "1200" not in prompt
-    assert "{lint_rules}" in n4.NODE4_USER_TEMPLATE
+    for placeholder in (
+        "{lint_rules}",
+        "{pages_path}",
+        "{lint_tool_path}",
+    ):
+        assert placeholder in n4.NODE4_USER_TEMPLATE
     assert "eprj3 评分标准" in n4.NODE4_USER_TEMPLATE
     assert "主器件" in n4.NODE4_USER_TEMPLATE
     # 提示词保持精简：系统提示词不超过 24 行。
@@ -377,8 +389,43 @@ def test_open_book_lint_rules_are_loaded_and_injected() -> None:
         geometry_path=Path("geometry_base.json"),
         design=design_2part(),
         geometry_base=geometry_base_for_place(),
+        pages_path="/tmp/pages",
+        lint_tool_path="lint.js",
     )
     assert "eprj3 评分标准" in prompt and "L008" in prompt and "L011" in prompt
+    assert "/tmp/pages" in prompt
+    assert "node lint.js .selfcheck/plan.json" in prompt
+
+
+def test_draw_materializes_pages_and_lint_tool(tmp_path: Path) -> None:
+    """绘图前把节点 2/3 的页面图与 lint.js 自检工具物化到节点 4 工作目录。"""
+    state, design_path, out_dir = make_inputs(tmp_path)
+    pages = design_path.parent / "pages"
+    pages.mkdir(parents=True)
+    (pages / "page-001.png").write_bytes(b"fake-png")
+    runner = FakeRunner([DRAW_OK])
+
+    result = n4.draw(
+        state,
+        runner=runner,
+        geometry_fn=_fake_geometry,
+        plan_fn=_fake_plan,
+    )
+
+    assert result["status"] == "ok", result.get("error")
+    out_pages = out_dir / "pages" / "page-001.png"
+    assert out_pages.is_file()
+    lint_tool = out_dir / "lint.js"
+    assert lint_tool.is_file()
+    assert "__SKILL_DIR__" not in lint_tool.read_text(encoding="utf-8")
+    prompt = runner.calls[0]
+    assert str((out_dir / "pages").resolve()) in prompt
+    assert "lint.js" in prompt
+    assert "node lint.js .selfcheck/plan.json" in prompt
+    assert "web_search" in prompt and "read_image" in prompt
+    report = result["geometry_report"]
+    assert report["pages_path"] == str((out_dir / "pages").resolve())
+    assert report["lint_tool_path"] == str(lint_tool)
 
 
 def test_run_agent_call_times_out() -> None:
@@ -722,11 +769,36 @@ def test_node4_defaults_to_flash_and_high(monkeypatch, tmp_path: Path) -> None:
     assert n4.NODE4_AGENT_TIMEOUT_SECONDS is None
 
 
-def test_node4_profile_is_read_only_and_can_read_images() -> None:
+def test_node4_profile_enables_web_image_and_lint_shell() -> None:
     root = Path(__file__).resolve().parents[1] / "dsh" / "profiles" / "node4"
     patch = (root / "cordis.patch.yml").read_text(encoding="utf-8")
     package = json.loads((root / "package.json").read_text(encoding="utf-8"))
     assert package["name"] == "dsh-profile-node4"
+    for tool in ("persistent-bash", "terminal-bash"):
+        assert f"- id: {tool}\n  disabled: true" in patch
+    for tool in ("persistent-pwsh", "terminal-pwsh"):
+        assert f"- id: {tool}\n  disabled: true" not in patch
+    assert "read: true" in patch
+    assert "readImage: true" in patch
+    assert "write: false" in patch
+    assert "edit: false" in patch
+    assert "mode: workspace-write" in patch
+    assert "workspaceRoot: !!js process.cwd()" in patch
+    for plugin in (
+        "@deepseek-ai/dsh-web",
+        "@deepseek-ai/dsh-web-search-deepseek",
+        "@deepseek-ai/dsh-web-deepseek-api",
+        "@deepseek-ai/dsh-web-fetch-http",
+        "@deepseek-ai/dsh-tool-web",
+    ):
+        assert plugin in patch
+
+
+def test_node4_vision_profile_is_read_only_read_image_only() -> None:
+    root = Path(__file__).resolve().parents[1] / "dsh" / "profiles" / "node4-vision"
+    patch = (root / "cordis.patch.yml").read_text(encoding="utf-8")
+    package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    assert package["name"] == "dsh-profile-node4-vision"
     for tool in ("persistent-pwsh", "persistent-bash", "terminal-pwsh", "terminal-bash"):
         assert f"- id: {tool}\n  disabled: true" in patch
     assert "read: true" in patch
@@ -735,3 +807,102 @@ def test_node4_profile_is_read_only_and_can_read_images() -> None:
     assert "edit: false" in patch
     assert "mode: read-only" in patch
     assert "workspaceRoot: !!js process.cwd()" in patch
+    for plugin in ("dsh-web", "dsh-tool-web"):
+        assert plugin not in patch
+
+
+def test_visual_runner_uses_dedicated_read_only_profile(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class FakeSettings:
+        model = ""
+        reasoning_effort = ""
+        request_timeout_seconds: float | None = 1.0
+
+    def fake_settings(profile: str = "node4"):
+        calls.append(profile)
+        return FakeSettings()
+
+    monkeypatch.setattr(n4, "_node4_settings", fake_settings)
+    runner = n4._default_vision_runner()
+    assert calls == ["node4-vision"]
+    assert callable(runner)
+
+
+@REAL_BUILD
+def test_materialized_lint_tool_self_checks_candidate_plan(tmp_path: Path) -> None:
+    """工作目录里的 lint.js 能合并候选 plan 并跑 build.js --plan 输出 lint 分数。"""
+    state, design_path, out_dir = make_inputs(tmp_path)
+    out_dir.mkdir(parents=True)
+    shutil.copy2(design_path, out_dir / "design.json")
+    tool = n4.materialize_lint_tool(out_dir)
+    plan_dir = out_dir / ".selfcheck"
+    plan_dir.mkdir(parents=True)
+    (plan_dir / "plan.json").write_text(
+        json.dumps(DRAW_OK, ensure_ascii=False), encoding="utf-8"
+    )
+    env = os.environ.copy()
+    env["CHIPFLOW_EPRJ3_SKILL"] = str(n4.skill_dir())
+    proc = subprocess.run(
+        [shutil.which("node") or "node", str(tool), ".selfcheck/plan.json"],
+        cwd=out_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "lint score" in proc.stdout
+    assert "[node4-lint] 自检完成" in proc.stdout
+
+
+def test_materialized_lint_tool_handles_missing_plan(tmp_path: Path) -> None:
+    state, design_path, out_dir = make_inputs(tmp_path)
+    out_dir.mkdir(parents=True)
+    shutil.copy2(design_path, out_dir / "design.json")
+    tool = n4.materialize_lint_tool(out_dir)
+    if shutil.which("node") is None:
+        pytest.skip("需要 node")
+    proc = subprocess.run(
+        ["node", str(tool), ".selfcheck/missing.json"],
+        cwd=out_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert proc.returncode == 2
+    assert "找不到候选 plan JSON" in proc.stderr
+
+
+def test_materialized_lint_tool_reports_client_library_limitation(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("需要 node")
+    design = design_2part()
+    design["parts"][0]["ic"] = "CAP-SYSTEM"
+    state, design_path, out_dir = make_inputs(tmp_path, design)
+    out_dir.mkdir(parents=True)
+    shutil.copy2(design_path, out_dir / "design.json")
+    tool = n4.materialize_lint_tool(out_dir)
+    plan_dir = out_dir / ".selfcheck"
+    plan_dir.mkdir(parents=True)
+    (plan_dir / "plan.json").write_text(
+        json.dumps(DRAW_OK, ensure_ascii=False), encoding="utf-8"
+    )
+    proc = subprocess.run(
+        ["node", str(tool), ".selfcheck/plan.json"],
+        cwd=out_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert proc.returncode == 0
+    assert "系统库器件" in proc.stdout
+    assert "L001–L011" in proc.stdout
