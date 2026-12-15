@@ -313,29 +313,51 @@ def test_merge_wiring_removes_all_net_labels() -> None:
     assert all(wire["label"] is False for wire in merged["sch"]["wires"])
 
 
-def test_prompts_are_concise_and_keep_output_contract() -> None:
-    """精简提示词：主器件中心辐射式布局 + 开卷门禁 + 联网/读图/自检 + 完整输出契约。"""
+def test_prompts_keep_stepwise_mainline_layout_and_output_contract() -> None:
+    """系统提示词：5 步主线布局 + 分组走线/等长规则 + 开卷门禁 + 联网/读图 + 完整输出契约。"""
     prompt = n4.NODE4_SYSTEM_PROMPT
     for text in (
         "资深的电路原理图布局布线工程师",
         "L001–L011",
+        "走线大方美观",
         "减少无意义的折线与绕线",
+        "允许参考或学习其中的人类绘图方式",
         "主器件",
         "引脚最多",
         "电源输入回路器件",
         "电源输出回路器件",
         "反馈回路器件",
         "使能回路器件",
+        "等其他引脚上的器件",
+        "第一步: 放置主IC",
+        "第二步: 找到主IC的电源输入管脚（一般为VIN）",
+        "向外(远离器件中心的一端)拉出直线(走线禁止折弯)",
+        "向上走线3个单位随后放置VIN网络标识",
+        "VIN网络标识是输入主线的最远端",
+        "第三步: 在输入主线上布置电源输入回路器件",
+        "垂直等间距对齐",
+        "一端共用主线，另一端公用GND网络标识",
+        "第三步: 找到主IC的电源输出管脚（一般为SW）",
+        "向上走线3个单位随后放置VOUT网络标识",
+        "VOUT网络标识是输出主线的最远端",
+        "第四步: 在输出主线上布置电源输出回路器件",
+        "电感横向放置在主线上",
+        "续流二极管竖向放置在电感靠近IC管脚的一侧",
+        "第五步：完成剩余引脚的布局布线",
         "大致中间位置",
-        "左侧引脚向左",
-        "右侧引脚向右",
+        "只有一个 block 一个 frame",
+        "每一个引脚上的器件算作一组",
+        "（引脚在左侧向左、在右侧向右）",
         "向上或向下折弯",
-        "少折弯",
+        "直至不遮挡的空白区域再开始布局布线该引脚器件",
         "去耦电容",
         "竖直放置",
         "网络标签",
         "VIN/VOUT/GND",
         "隐藏所有网络名",
+        "电源 flag 名称不隐藏",
+        "器件一端连接IC引脚则不计算等长默认其等长",
+        "组内折弯的线段不能用于计算等长，等长计算使用连续线段，禁止Agent使用折弯线段作弊",
         "只显示器件值",
         "不显示器件名称/型号",
         "100kΩ",
@@ -364,6 +386,7 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
     assert "超时" not in prompt and "1200" not in prompt
     assert "lint.js" not in prompt
     assert ".selfcheck/plan.json" not in prompt
+    assert "少折弯" not in prompt
     for placeholder in (
         "{lint_rules}",
         "{pages_path}",
@@ -376,8 +399,22 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
     assert "隐藏网络名" in n4.NODE4_USER_TEMPLATE
     assert "不跑 build.js" in n4.NODE4_USER_TEMPLATE
     assert "唯一一次视觉自检" in n4.NODE4_USER_TEMPLATE
-    # 提示词保持精简：系统提示词不超过 24 行。
-    assert len(prompt.strip().splitlines()) <= 24
+    # 系统提示词按用户给定全文逐字落地：39 行，首尾保持原文。
+    lines = prompt.strip().splitlines()
+    assert len(lines) == 39
+    assert lines[0] == "你是一位资深的电路原理图布局布线工程师。"
+    assert lines[-1] == "每个电源网络至少一个 flag（kind 与 powers 一致）；wire.label 一律 false，电源 flag 名称不隐藏;"
+
+
+def test_system_prompt_matches_doc() -> None:
+    """文档 3.1 节的 NODE4_SYSTEM_PROMPT 必须与代码中的全文一致。"""
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "node4-schematic-geometry.md").read_text(
+        encoding="utf-8"
+    )
+    marker = "### 3.1 系统提示词（`NODE4_SYSTEM_PROMPT`，绘图）\n\n```text\n"
+    start = doc.index(marker) + len(marker)
+    end = doc.index("\n```\n", start)
+    assert doc[start:end] == n4.NODE4_SYSTEM_PROMPT.strip()
 
 
 def test_open_book_lint_rules_are_loaded_and_injected() -> None:
