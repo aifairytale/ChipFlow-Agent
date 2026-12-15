@@ -1,0 +1,12 @@
+{
+  "name": "dsh-profile-node6",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-sdk-minimal"
+      ]
+    }
+  }
+}

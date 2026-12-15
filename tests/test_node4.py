@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess
 import time
 from pathlib import Path
 
@@ -19,12 +17,6 @@ SKILL_AVAILABLE = NODE_AVAILABLE and (n4.skill_dir() / "scripts" / "build.js").i
 REAL_BUILD = pytest.mark.skipif(
     not SKILL_AVAILABLE, reason="需要 node + easyeda-eprj3 skill 才能跑 build.js"
 )
-
-
-@pytest.fixture(autouse=True)
-def _disable_visual_checks(monkeypatch):
-    """默认关闭视觉自检，避免单测依赖 EDA 客户端；视觉用例自己开启。"""
-    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "0")
 
 
 def design_2part() -> dict:
@@ -106,7 +98,7 @@ class FakeRunner:
         return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
 
     def __call__(self, system_prompt: str, user_prompt: str, work_dir: Path) -> str:
-        assert "布局布线工程师" in system_prompt
+        assert "工程师" in system_prompt
         self.calls.append(user_prompt)
         return self._render(self.replies.pop(0))
 
@@ -363,23 +355,27 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         "wire.label",
         "web_search",
         "read_image",
-        "lint.js",
-        ".selfcheck/plan.json",
         "开卷",
+        "build.js",
+        "节点 5",
     ):
         assert text in prompt
     assert "三区" not in prompt
     assert "超时" not in prompt and "1200" not in prompt
+    assert "lint.js" not in prompt
+    assert ".selfcheck/plan.json" not in prompt
     for placeholder in (
         "{lint_rules}",
         "{pages_path}",
-        "{lint_tool_path}",
     ):
         assert placeholder in n4.NODE4_USER_TEMPLATE
+    assert "{lint_tool_path}" not in n4.NODE4_USER_TEMPLATE
     assert "eprj3 评分标准" in n4.NODE4_USER_TEMPLATE
     assert "主器件" in n4.NODE4_USER_TEMPLATE
     assert "只显示器件值、不显示器件名称/型号" in n4.NODE4_USER_TEMPLATE
     assert "隐藏网络名" in n4.NODE4_USER_TEMPLATE
+    assert "不跑 build.js" in n4.NODE4_USER_TEMPLATE
+    assert "唯一一次视觉自检" in n4.NODE4_USER_TEMPLATE
     # 提示词保持精简：系统提示词不超过 24 行。
     assert len(prompt.strip().splitlines()) <= 24
 
@@ -398,15 +394,15 @@ def test_open_book_lint_rules_are_loaded_and_injected() -> None:
         design=design_2part(),
         geometry_base=geometry_base_for_place(),
         pages_path="/tmp/pages",
-        lint_tool_path="lint.js",
     )
     assert "eprj3 评分标准" in prompt and "L008" in prompt and "L011" in prompt
     assert "/tmp/pages" in prompt
-    assert "node lint.js .selfcheck/plan.json" in prompt
+    assert "node lint.js .selfcheck/plan.json" not in prompt
+    assert "不跑 build.js" in prompt
 
 
-def test_draw_materializes_pages_and_lint_tool(tmp_path: Path) -> None:
-    """绘图前把节点 2/3 的页面图与 lint.js 自检工具物化到节点 4 工作目录。"""
+def test_draw_materializes_pages_without_lint_tool(tmp_path: Path) -> None:
+    """绘图前只物化手册页面图；节点 4 不再生成 lint.js 自检工具。"""
     state, design_path, out_dir = make_inputs(tmp_path)
     pages = design_path.parent / "pages"
     pages.mkdir(parents=True)
@@ -417,23 +413,22 @@ def test_draw_materializes_pages_and_lint_tool(tmp_path: Path) -> None:
         state,
         runner=runner,
         geometry_fn=_fake_geometry,
-        plan_fn=_fake_plan,
     )
 
     assert result["status"] == "ok", result.get("error")
     out_pages = out_dir / "pages" / "page-001.png"
     assert out_pages.is_file()
-    lint_tool = out_dir / "lint.js"
-    assert lint_tool.is_file()
-    assert "__SKILL_DIR__" not in lint_tool.read_text(encoding="utf-8")
+    assert not (out_dir / "lint.js").exists()
     prompt = runner.calls[0]
     assert str((out_dir / "pages").resolve()) in prompt
-    assert "lint.js" in prompt
-    assert "node lint.js .selfcheck/plan.json" in prompt
+    assert "lint.js" not in prompt
+    assert "node lint.js .selfcheck/plan.json" not in prompt
     assert "web_search" in prompt and "read_image" in prompt
     report = result["geometry_report"]
     assert report["pages_path"] == str((out_dir / "pages").resolve())
-    assert report["lint_tool_path"] == str(lint_tool)
+    assert "lint_tool_path" not in report
+    assert "visual_checks" not in report
+    assert "lint" not in report
 
 
 def test_run_agent_call_times_out() -> None:
@@ -468,17 +463,8 @@ def test_draw_aborts_on_agent_timeout(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 图片自检（只在完整走线后一次截图 + 看图判违规）
+# 视觉模型 / 几何换算 / 节点5后的唯一一次视觉自检与局部修补
 # ---------------------------------------------------------------------------
-def test_visual_checks_enabled_by_default_and_can_be_disabled(monkeypatch) -> None:
-    monkeypatch.delenv(n4.NODE4_VISUAL_CHECK_ENV, raising=False)
-    assert n4._visual_checks_enabled() is True
-    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "0")
-    assert n4._visual_checks_enabled() is False
-    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "true")
-    assert n4._visual_checks_enabled() is True
-
-
 def test_vision_model_defaults_to_flash_and_can_be_overridden(monkeypatch) -> None:
     monkeypatch.delenv(n4.NODE4_VISION_MODEL_ENV, raising=False)
     monkeypatch.delenv("DSH_VISION_MODEL", raising=False)
@@ -487,64 +473,78 @@ def test_vision_model_defaults_to_flash_and_can_be_overridden(monkeypatch) -> No
     assert n4._vision_model() == "vision-test"
 
 
-def test_visual_check_unreadable_is_not_a_pass() -> None:
-    unreadable = ["model does not declare image input"]
-    assert n4._visual_check_unreadable(unreadable) is True
-    assert n4._visual_check_unreadable(["U1 引脚太密"]) is False
-
-
-def test_parse_visual_check_pass_and_fail() -> None:
-    verdict, errors, uncertain = n4._parse_visual_check(
-        json.dumps({"verdict": "pass", "violations": [], "uncertain": ["U1 引脚太密"]})
+def test_geometry_with_placement_matches_build_geometry() -> None:
+    """放置后 sheetAt 由纯 Python 换算，与 build.js --geometry 同口径。"""
+    placed = n4._geometry_with_placement(
+        geometry_base_for_place(), PLACE_OK["place"]
     )
-    assert verdict == "pass" and errors == [] and uncertain == ["U1 引脚太密"]
+    expected = geometry_for_wire()
+    assert placed["parts"] == expected["parts"]
 
-    verdict, errors, _ = n4._parse_visual_check(
+
+def test_parse_repair_response_accepts_patch_and_defaults() -> None:
+    parsed = n4.parse_repair_response(
         json.dumps(
             {
                 "verdict": "fail",
                 "violations": [
-                    {"rule": "L004", "where": "U1", "detail": "导线穿符号体"},
+                    {"rule": "L001", "where": "R1", "detail": "与 C1 重叠"}
                 ],
-            }
+                "patch": {"frames": {"1": [100, 290, 400, 610]}},
+                "changes": ["扩大 frame"],
+            },
+            ensure_ascii=False,
         )
     )
-    assert verdict == "fail"
-    assert any("L004" in error and "导线穿符号体" in error for error in errors)
+    assert parsed["verdict"] == "fail"
+    assert parsed["violations"][0]["rule"] == "L001"
+    assert parsed["patch"]["frames"]["1"] == [100, 290, 400, 610]
+    assert parsed["changes"] == ["扩大 frame"]
+
+    passed = n4.parse_repair_response('{"verdict":"pass"}')
+    assert passed["verdict"] == "pass" and passed["patch"] == {}
 
 
-def test_run_visual_check_prompts_read_image(tmp_path: Path) -> None:
-    def runner(system_prompt: str, user_prompt: str, work_dir: Path) -> str:
-        assert "视觉审查员" in system_prompt
-        assert "read_image" in user_prompt
-        return '{"verdict":"fail","violations":[{"rule":"L011","where":"R1","detail":"两端不等长"}]}'
-
-    verdict, errors, _ = n4.run_visual_check(
-        runner,
-        tmp_path / "wiring.png",
-        "L001 L011",
-        tmp_path,
+def test_apply_local_patch_only_changes_named_items() -> None:
+    design = n4.merge_wiring(n4.merge_placement(design_2part(), PLACE_OK), WIRE_OK)
+    patched, errors = n4.apply_local_patch(
+        design,
+        {
+            "place": {"C1": [210, 400, 0]},
+            "wires": {
+                "replace": [
+                    {
+                        "index": 0,
+                        "value": {
+                            "net": "VIN",
+                            "points": [[190, 400], [190, 500], [280, 500]],
+                            "label": True,
+                        },
+                    }
+                ]
+            },
+        },
     )
-    assert verdict == "fail"
-    assert any("L011" in error for error in errors)
-
-
-def test_run_visual_check_rejects_unreadable_image(tmp_path: Path) -> None:
-    def runner(system_prompt: str, user_prompt: str, work_dir: Path) -> str:
-        return json.dumps(
-            {
-                "verdict": "pass",
-                "violations": [],
-                "uncertain": ["model does not declare image input"],
-            }
-        )
-
-    verdict, errors, uncertain = n4.run_visual_check(
-        runner, tmp_path / "w.png", "", tmp_path
-    )
-    assert verdict == "unknown"
     assert errors == []
-    assert any("自检无效" in item for item in uncertain)
+    assert patched["sch"]["place"]["C1"] == [210, 400, 0]
+    assert patched["sch"]["place"]["R1"] == design["sch"]["place"]["R1"]
+    assert patched["sch"]["wires"][0]["points"][0] == [190, 400]
+    assert patched["sch"]["wires"][0]["label"] is False
+    assert patched["sch"]["wires"][1] == design["sch"]["wires"][1]
+    assert design["sch"]["place"]["C1"] == [200, 400, 0]
+
+
+def test_apply_local_patch_rejects_bad_ops() -> None:
+    design = n4.merge_wiring(n4.merge_placement(design_2part(), PLACE_OK), WIRE_OK)
+    _patched, errors = n4.apply_local_patch(
+        design,
+        {
+            "frames": {"9": [0, 0, 100, 100]},
+            "wires": {"remove": [99], "replace": [{"index": 0, "value": {}}]},
+        },
+    )
+    assert any("不是现有 block 框编号" in error for error in errors)
+    assert any("越界" in error for error in errors)
 
 
 def _fake_geometry(design_path: Path, _project: Path) -> dict:
@@ -552,73 +552,163 @@ def _fake_geometry(design_path: Path, _project: Path) -> dict:
     return geometry_for_wire() if "sch" in data else geometry_base_for_place()
 
 
-def _fake_plan(_design_path: Path, _project: Path):
-    return True, [], {"score": 100, "errors": 0, "warnings": 0}, ""
+def _seed_review(tmp_path: Path):
+    """节点4 已画完的 design.json + 节点5 的构建报告与截图。"""
+    state, design_path, out_dir = make_inputs(tmp_path)
+    full = n4.merge_wiring(n4.merge_placement(design_2part(), PLACE_OK), WIRE_OK)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "design.json").write_text(
+        json.dumps(full, ensure_ascii=False), encoding="utf-8"
+    )
+    (out_dir / "geometry_base.json").write_text(
+        json.dumps(geometry_base_for_place(), ensure_ascii=False), encoding="utf-8"
+    )
+    node5_dir = tmp_path / "work" / "node5" / LCSC
+    attempt_dir = node5_dir / "attempt_1"
+    shot_dir = attempt_dir / "screenshots"
+    shot_dir.mkdir(parents=True)
+    png = shot_dir / "P1.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    report = {
+        "lcsc": LCSC,
+        "attempt": 1,
+        "status": "redraw",
+        "score": 70,
+        "threshold": 100,
+        "findings": [
+            {
+                "gate": "lint",
+                "code": "L001",
+                "level": "error",
+                "message": "symbols overlap",
+                "fix": "move R1",
+            }
+        ],
+        "redraw_suggestions": ["[lint L001] move R1"],
+        "design_path": str(out_dir / "design.json"),
+        "project_dir": str(attempt_dir),
+        "screenshots": [str(png)],
+    }
+    report_path = node5_dir / "build_attempt_1.json"
+    report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    review_state = {
+        "lcsc": LCSC,
+        "design_path": str(out_dir / "design.json"),
+        "out_dir": str(out_dir),
+        "build_root": str(tmp_path / "work" / "node5"),
+    }
+    return review_state, out_dir, png
 
 
-def test_draw_does_one_final_visual_check_and_does_not_block(
-    tmp_path: Path, monkeypatch
+def test_review_and_patch_reads_node5_screenshot_and_patches_locally(
+    tmp_path: Path,
 ) -> None:
-    """只在完整走线后做一次图片自检；finding 只记录，不重试、不阻断。"""
-    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "1")
-    state, _, _ = make_inputs(tmp_path)
-    runner = FakeRunner([DRAW_OK])
-    stages: list[str] = []
-
-    def fake_render(stage, design, out, **kwargs):
-        stages.append(stage)
-        return out / f"{stage}.png"
-
-    monkeypatch.setattr(n4, "render_stage_preview", fake_render)
-    monkeypatch.setattr(
-        n4,
-        "run_visual_check",
-        lambda *a, **k: ("fail", ["视觉审查 L004: 导线穿过 U1 符号体"], []),
+    """节点 5 截图 + 不合格项 → 节点 4 唯一一次视觉自检 → 只局部改 frame。"""
+    review_state, out_dir, _png = _seed_review(tmp_path)
+    runner = FakeRunner(
+        [
+            {
+                "verdict": "fail",
+                "violations": [
+                    {"rule": "L001", "where": "R1", "detail": "与 C1 重叠"}
+                ],
+                "uncertain": [],
+                "patch": {"frames": {"1": [100, 290, 400, 610]}},
+                "changes": ["frame 下沿外扩 10"],
+            }
+        ]
     )
 
-    result = n4.draw(
-        state,
-        runner=runner,
-        vision_runner=lambda s, u, w: "",
-        geometry_fn=_fake_geometry,
-        plan_fn=_fake_plan,
-    )
+    result = n4.review_and_patch(review_state, runner=runner)
 
     assert result["status"] == "ok", result.get("error")
     assert len(runner.calls) == 1
-    assert stages == ["wiring"]
-    checks = result["geometry_report"]["visual_checks"]
-    assert [item["stage"] for item in checks] == ["wiring"]
-    assert checks[0]["verdict"] == "fail"
+    prompt = runner.calls[0]
+    assert "review/attempt_1/P1.png" in prompt
+    assert "read_image" in prompt
+    assert "symbols overlap" in prompt and "move R1" in prompt
+    assert "局部修改" in prompt and "不重新绘制" in prompt
+    assert "禁止重画" in n4.VISUAL_REPAIR_SYSTEM_PROMPT
+    assert "只做局部修改" in n4.VISUAL_REPAIR_SYSTEM_PROMPT
+
+    final = json.loads((out_dir / "design.json").read_text(encoding="utf-8"))
+    assert final["sch"]["frames"]["1"] == [100, 290, 400, 610]
+    assert final["sch"]["place"] == DRAW_OK["place"]
+    assert [
+        {**wire, "label": False} for wire in DRAW_OK["wires"]
+    ] == final["sch"]["wires"]
+    repair = result["repair_report"]
+    assert repair["verdict"] == "fail" and repair["changed"] is True
+    assert repair["screenshots"]
+    assert (out_dir / "repair_report.json").is_file()
+    assert (out_dir / "design.before_repair_1.json").is_file()
+    geometry_report = json.loads(
+        (out_dir / "geometry_report.json").read_text(encoding="utf-8")
+    )
+    assert geometry_report["repairs"][0]["changed"] is True
+
+    # 每次绘图只允许唯一一次视觉自检：即使换成节点5第2次报告也直接交人、不再调用模型
+    node5_dir = Path(review_state["build_root"]) / LCSC
+    (node5_dir / "build_attempt_2.json").write_text(
+        json.dumps({"lcsc": LCSC, "attempt": 2, "status": "ok"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    again = n4.review_and_patch(review_state, runner=runner)
+    assert again["status"] == "needs_human"
+    assert "唯一一次视觉自检" in again["error"]
+    assert len(runner.calls) == 1
 
 
-def test_draw_records_visual_check_error_without_blocking(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """图片自检不可用：只写报告，不让节点 4 失败。"""
-    monkeypatch.setenv(n4.NODE4_VISUAL_CHECK_ENV, "1")
-    state, _, _ = make_inputs(tmp_path)
-    runner = FakeRunner([DRAW_OK])
+def test_review_resolves_custom_out_dir_design(tmp_path: Path) -> None:
+    """--review 配合 --out-dir 时，默认读取该输出目录里的 design.json。"""
+    review_state, out_dir, _png = _seed_review(tmp_path)
+    custom = {
+        "lcsc": LCSC,
+        "out_dir": str(out_dir),
+        "build_root": review_state["build_root"],
+    }
+    runner = FakeRunner(
+        [{"verdict": "pass", "violations": [], "patch": {}, "changes": []}]
+    )
+    result = n4.review_and_patch(custom, runner=runner)
+    assert result["status"] == "ok", result.get("error")
+    assert result["repair_report"]["design_path"] == str(out_dir / "design.json")
 
-    def broken_render(*_args, **_kwargs):
-        raise RuntimeError("截图失败")
 
-    monkeypatch.setattr(n4, "render_stage_preview", broken_render)
-
-    result = n4.draw(
-        state,
-        runner=runner,
-        vision_runner=lambda s, u, w: "",
-        geometry_fn=_fake_geometry,
-        plan_fn=_fake_plan,
+def test_review_and_patch_pass_keeps_design_unchanged(tmp_path: Path) -> None:
+    review_state, out_dir, _png = _seed_review(tmp_path)
+    before = (out_dir / "design.json").read_text(encoding="utf-8")
+    runner = FakeRunner(
+        [{"verdict": "pass", "violations": [], "patch": {}, "changes": []}]
     )
 
-    assert result["status"] == "ok", result.get("error")
-    assert len(runner.calls) == 1
-    checks = result["geometry_report"]["visual_checks"]
-    assert len(checks) == 1
-    assert checks[0]["verdict"] == "error"
-    assert "截图失败" in checks[0]["errors"][0]
+    result = n4.review_and_patch(review_state, runner=runner)
+
+    assert result["status"] == "ok"
+    assert result["repair_report"]["changed"] is False
+    assert (out_dir / "design.json").read_text(encoding="utf-8") == before
+
+
+def test_review_and_patch_invalid_geometry_keeps_original_design(
+    tmp_path: Path,
+) -> None:
+    review_state, out_dir, _png = _seed_review(tmp_path)
+    before = (out_dir / "design.json").read_text(encoding="utf-8")
+    runner = FakeRunner(
+        [
+            {
+                "verdict": "fail",
+                "violations": [{"rule": "L002", "where": "R1", "detail": "超出 frame"}],
+                "patch": {"frames": {"1": [100, 300, 250, 600]}},
+            }
+        ]
+    )
+
+    result = n4.review_and_patch(review_state, runner=runner)
+
+    assert result["status"] == "needs_human"
+    assert result["repair_report"]["validation_errors"]
+    assert (out_dir / "design.json").read_text(encoding="utf-8") == before
 
 
 # ---------------------------------------------------------------------------
@@ -678,8 +768,9 @@ def test_draw_success_with_real_build(tmp_path: Path) -> None:
     )
     assert report["status"] == "ok"
     assert report["attempts"] == {"draw": 1}
-    # lint 只记录、不参与节点 4 通过判定；阈值收敛在节点 5。
-    assert report["lint"]["score"] >= 90
+    # 节点 4 不再跑 build.js --plan / lint 自检，报告里没有 lint 与视觉自检字段
+    assert "lint" not in report
+    assert "visual_checks" not in report
     # 单次调用同时拿到局部坐标与坐标换算规则，没有第二次走线调用
     assert len(runner.calls) == 1
     assert "pins[].at" in runner.calls[0]
@@ -835,82 +926,3 @@ def test_visual_runner_uses_dedicated_read_only_profile(monkeypatch) -> None:
     runner = n4._default_vision_runner()
     assert calls == ["node4-vision"]
     assert callable(runner)
-
-
-@REAL_BUILD
-def test_materialized_lint_tool_self_checks_candidate_plan(tmp_path: Path) -> None:
-    """工作目录里的 lint.js 能合并候选 plan 并跑 build.js --plan 输出 lint 分数。"""
-    state, design_path, out_dir = make_inputs(tmp_path)
-    out_dir.mkdir(parents=True)
-    shutil.copy2(design_path, out_dir / "design.json")
-    tool = n4.materialize_lint_tool(out_dir)
-    plan_dir = out_dir / ".selfcheck"
-    plan_dir.mkdir(parents=True)
-    (plan_dir / "plan.json").write_text(
-        json.dumps(DRAW_OK, ensure_ascii=False), encoding="utf-8"
-    )
-    env = os.environ.copy()
-    env["CHIPFLOW_EPRJ3_SKILL"] = str(n4.skill_dir())
-    proc = subprocess.run(
-        [shutil.which("node") or "node", str(tool), ".selfcheck/plan.json"],
-        cwd=out_dir,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=180,
-        env=env,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "lint score" in proc.stdout
-    assert "[node4-lint] 自检完成" in proc.stdout
-
-
-def test_materialized_lint_tool_handles_missing_plan(tmp_path: Path) -> None:
-    state, design_path, out_dir = make_inputs(tmp_path)
-    out_dir.mkdir(parents=True)
-    shutil.copy2(design_path, out_dir / "design.json")
-    tool = n4.materialize_lint_tool(out_dir)
-    if shutil.which("node") is None:
-        pytest.skip("需要 node")
-    proc = subprocess.run(
-        ["node", str(tool), ".selfcheck/missing.json"],
-        cwd=out_dir,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-    )
-    assert proc.returncode == 2
-    assert "找不到候选 plan JSON" in proc.stderr
-
-
-def test_materialized_lint_tool_reports_client_library_limitation(
-    tmp_path: Path,
-) -> None:
-    if shutil.which("node") is None:
-        pytest.skip("需要 node")
-    design = design_2part()
-    design["parts"][0]["ic"] = "CAP-SYSTEM"
-    state, design_path, out_dir = make_inputs(tmp_path, design)
-    out_dir.mkdir(parents=True)
-    shutil.copy2(design_path, out_dir / "design.json")
-    tool = n4.materialize_lint_tool(out_dir)
-    plan_dir = out_dir / ".selfcheck"
-    plan_dir.mkdir(parents=True)
-    (plan_dir / "plan.json").write_text(
-        json.dumps(DRAW_OK, ensure_ascii=False), encoding="utf-8"
-    )
-    proc = subprocess.run(
-        ["node", str(tool), ".selfcheck/plan.json"],
-        cwd=out_dir,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-    )
-    assert proc.returncode == 0
-    assert "系统库器件" in proc.stdout
-    assert "L001–L011" in proc.stdout

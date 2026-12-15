@@ -1,13 +1,13 @@
-# node4 原理图几何绘制：只读输入 + 读图 + 联网搜索/读参考图 + 自检 shell
+# node4 原理图几何绘制：只读输入 + 读图 + 联网搜索/读参考图
 # - 输入是节点 3 的 design.json、datasheet.json，以及 Python 预生成的
-#   geometry_base.json / geometry_placed.json（build.js --geometry 的引脚坐标）；
+#   geometry_base.json（build.js --geometry 的引脚局部坐标）；
 #   节点 2/3 的手册页面图会复制到工作目录 pages/ 供 read_image 参考
 # - 输出由 agent 一次性写在 final_response 里，由 Python 校验并落盘 design.json；
-#   最终 JSON 输出契约（place/frames/wires/flags/ports/notes）不变
+#   节点 4 不做 build.js / lint 自检 / 构建截图 / 视觉自检
 # - 联网：web_search / web_fetch（DeepSeek Search API + 本地 HTTP 抓取），用于绘图前
 #   搜索人类原理图布局布线画法与参考设计；read_image 可查看手册页面图/参考图
 # - shell：仅 Windows PowerShell（persistent-pwsh + terminal-pwsh）；sandbox 为
-#   workspace-write，只允许在工作目录写 .selfcheck/ 临时文件并运行 lint.js 自检；
+#   workspace-write，只允许在工作目录写 .selfcheck/ 临时文件（下载参考图）；
 #   write/edit 文件工具保持关闭，仍由 Python 校验并落盘
 - id: persistent-bash
   disabled: true
@@ -19,7 +19,7 @@
     description: |-
       Run commands in a PowerShell shell (Windows).
       * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
-      * In node4 this shell is for schematic self-check and temporary files: write the candidate plan to .selfcheck/plan.json and run `node lint.js .selfcheck/plan.json`.
+      * In node4 this shell is only for temporary reference images under .selfcheck/; node4 does not run build.js or lint self-checks.
       * You may download reference schematic images from web_search results into .selfcheck/ with Invoke-WebRequest and inspect them with read_image.
       * Do not modify design.json, datasheet.json, requirement.json, geometry_base.json or pages/; only write under .selfcheck/.
       * Final answer must still be only the schematic plan JSON (place/frames/wires/flags/ports/notes).

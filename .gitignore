@@ -28,6 +28,8 @@ work/node1/
 work/node2/
 work/node3/
 work/node4/
+work/node5/
+work/node6/
 
 # DSH 运行时 home（profile 由 dsh/profiles/ 物化，运行产物不入库）
 .dsh-home/
