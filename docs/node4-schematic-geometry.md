@@ -141,6 +141,9 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 
 ### 2.5 图片自检提示词
 
+- 视觉自检 runner 使用独立只读 profile `node4-vision`（`read` + `read_image`，
+  关闭 shell/写文件/联网），只依据渲染图与 L001–L011 规则判违规，不访问绘图阶段的
+  lint.js/联网工具，避免审查被带偏或拉长耗时。
 - 系统提示词 `VISUAL_CHECK_SYSTEM_PROMPT`：只看图中清晰可见的内容、不臆测图外信息、
   只输出 JSON。
 - 用户提示词 `VISUAL_CHECK_USER_TEMPLATE`：完整走线图 + L001–L011 规则 +
@@ -243,7 +246,7 @@ lint.js 自检和 `.selfcheck/` 临时文件。默认不设硬超时；图片自
 | 硬超时 | **不设上限**（`NODE4_AGENT_TIMEOUT_SECONDS=None`）；`draw(agent_timeout=...)` 可显式限时 |
 | 请求超时 | **不设上限**（`NODE4_REQUEST_TIMEOUT=None`，DSH 不设 deadline）；`CHIPFLOW_REQUEST_TIMEOUT` 显式设置时才限时 |
 | 重试 | **不重试**：一次调用，失败即 `needs_human`/`failed` |
-| 图片自检 | 默认开启（`CHIPFLOW_NODE4_VISUAL_CHECK=0` 可关闭）；只在完整走线后一次截图 + `read_image`，结果只记录 |
+| 图片自检 | 默认开启（`CHIPFLOW_NODE4_VISUAL_CHECK=0` 可关闭）；只在完整走线后一次截图 + `read_image`，结果只记录；使用独立只读 profile `node4-vision`（无 shell/联网/写文件） |
 | 看图模型 | **`deepseek-flash`**（`NODE4_VISION_MODEL` / `CHIPFLOW_VISION_MODEL` 可覆盖） |
 | 覆盖方式 | `CHIPFLOW_MODEL` / `CHIPFLOW_REASONING_EFFORT` / `CHIPFLOW_MAX_TOKENS` / `CHIPFLOW_REQUEST_TIMEOUT`；CLI `--model` 也可覆盖模型 |
 
@@ -265,7 +268,7 @@ lint.js 自检和 `.selfcheck/` 临时文件。默认不设硬超时；图片自
 - 图片自检：只在完整走线后一次、finding 只记录不阻断、截图失败只记录；
 - 页面图与 lint.js 物化：节点 2/3 `pages/` 复制到工作目录并在提示词列出；`lint.js` 嵌入 skill 路径；
 - lint 自检工具：真实 `build.js --plan` 下输出 `lint score`，缺 plan 时明确报错；
-- profile：read/readImage、write/edit 关闭、pwsh 启用、bash 禁用、workspace-write、web 插件齐全。
+- profile：node4 read/readImage、write/edit 关闭、pwsh 启用、bash 禁用、workspace-write、web 插件齐全；node4-vision 只读 read/readImage、无 shell/联网。
 
 ### 6.2 本次验证（2026-12-14，C14259，flash + high）
 
@@ -289,26 +292,30 @@ lint.js 自检和 `.selfcheck/` 临时文件。默认不设硬超时；图片自
 - 离线测试：`CHIPFLOW_NODE4_VISUAL_CHECK=0 CHIPFLOW_EPRJ3_SKILL=... uv run --group dev pytest -q`：
   **138 passed**。
 
-### 6.3 本次验证（2026-12-15，C6187，开卷 + 联网/读图 + lint 自检）
+### 6.3 本次验证（2026-12-15，C6187，开卷 + 联网/读图 + lint 自检 + 视觉自检）
 
 输入：`work/node3/C6187/design.json`（AMS1117-ADJ，12V→5V，本地符号，6 器件 3 blocks）。
-模型：`deepseek-flash` + `high`；关闭视觉自检（`CHIPFLOW_NODE4_VISUAL_CHECK=0`）以聚焦本次改动。
+模型：`deepseek-flash` + `high`；视觉自检保持默认开启，联网、读图与 lint.js 自检同时可用。
 
-- 离线测试：`pytest -q`：**142 passed**。
+- 离线测试：`pytest -q`：**144 passed**。
 - profile 校验：`dsh --profile node4 --dump-config` 显示 `tool-web`（search/fetch）、
   `web-*` 后端、`persistent-pwsh` / `terminal-pwsh` 启用、`tool-fs` read/readImage、
-  `write/edit: false`、`sandbox-policy.mode: workspace-write`。
-- 真实 agent 冒烟（单次调用）：
-  - 实跑结果：`status=ok`，`attempts.draw=1`；总耗时 **172.92 s**
-    （agent 172.44 s / 放置几何 0.11 s / 校验 0.22 s）；`lint=100/100（0 error / 0 warning）`。
-  - 工具调用：先读 `design.json` / `geometry_base.json` / `requirement.json`，
-    调用 `web_search` 搜索 AMS1117 典型应用电路与 LDO 布局规范，调用 `read_image`
-    查看 `pages/page-004.png`、`page-003.png`，按手册第 4 页人类画法布局走线；
-    写 `.selfcheck/plan.json` 后运行 `node lint.js .selfcheck/plan.json`，
+  `write/edit: false`、`sandbox-policy.mode: workspace-write`；`dsh --profile node4-vision --dump-config`
+  显示 `tool-fs` read/readImage、`write/edit: false`、read-only，shell 禁用且无 web 插件。
+- 真实 agent 冒烟（单次调用、全功能开启）：
+  - 实跑结果：`status=ok`，`attempts.draw=1`；报告总耗时 **408.89 s**
+    （墙钟 410.31 s；agent 314.64 s / 放置几何 0.11 s / 校验 0.23 s / 视觉自检 93.73 s）；
+    `lint=100/100（0 error / 0 warning）`。
+  - 工具调用：调用 `web_search` 搜索 AMS1117 典型应用电路与 LDO 布局规范，调用 `read_image`
+    查看 `pages/page-004.png`；写 `.selfcheck/plan.json` 后运行 `node lint.js .selfcheck/plan.json`，
     在 Windows 沙箱下通过文件重定向成功调用 `build.js --plan`（首版管道 stdio 遇 EPERM，
-    已改为文件重定向并在重跑中验证）。
-  - 最终 notes 记录了手册页面图参考与 lint 自检结果；15 条导线全部 `wire.label=false`，
-    电源只用 5 个 flag（VIN/5V up、GND down）；Python 布局/走线/逐脚网表校验通过。
+    已改为文件重定向）；`node lint.js` 曾对首版候选报 L008/L009，修正后重跑得 100/100。
+  - 视觉自检：使用独立只读 `node4-vision` profile，只调用 `read_image` 查看
+    `screenshots/wiring/sch-1.png`，结论 `verdict=pass`、`errors=[]`，另有 5 条无法从
+    渲染图精确判定的 `uncertain`（栅格/等长等）；结果只记录在 `geometry_report.json`。
+  - 最终 notes 记录了参考图与 lint 自检结果；19 条导线全部 `wire.label=false`，
+    电源只用 6 个 flag；Python 布局/走线/逐脚网表校验通过。
+  - 对照：关闭视觉自检时同输入实测 172.92 s（agent 172.44 s）；开启视觉自检新增约 94 s。
   - `build.js --plan` 同时打印上游 design 自带的 `intent I005` 分压比提示
     （R1=120R/R2=360R 与 expect.ratio 口径不一致）；节点 4 不改电路数值/网络，intent 仍只记录。
 

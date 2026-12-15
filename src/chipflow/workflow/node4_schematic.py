@@ -1412,7 +1412,9 @@ def _vision_model() -> str:
 def _default_vision_runner() -> Runner:
     from chipflow.agent.dsh import run_agent_turn
 
-    settings = _node4_settings("node4")
+    # 视觉自检使用独立只读 profile：只要 read_image，不开放联网/shell，
+    # 避免审查员被绘图工具带偏或把一次看图变成多轮工具调用。
+    settings = _node4_settings("node4-vision")
     settings.model = _vision_model()
     settings.reasoning_effort = "high"
     settings.request_timeout_seconds = None

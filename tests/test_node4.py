@@ -794,6 +794,41 @@ def test_node4_profile_enables_web_image_and_lint_shell() -> None:
         assert plugin in patch
 
 
+def test_node4_vision_profile_is_read_only_read_image_only() -> None:
+    root = Path(__file__).resolve().parents[1] / "dsh" / "profiles" / "node4-vision"
+    patch = (root / "cordis.patch.yml").read_text(encoding="utf-8")
+    package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    assert package["name"] == "dsh-profile-node4-vision"
+    for tool in ("persistent-pwsh", "persistent-bash", "terminal-pwsh", "terminal-bash"):
+        assert f"- id: {tool}\n  disabled: true" in patch
+    assert "read: true" in patch
+    assert "readImage: true" in patch
+    assert "write: false" in patch
+    assert "edit: false" in patch
+    assert "mode: read-only" in patch
+    assert "workspaceRoot: !!js process.cwd()" in patch
+    for plugin in ("dsh-web", "dsh-tool-web"):
+        assert plugin not in patch
+
+
+def test_visual_runner_uses_dedicated_read_only_profile(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class FakeSettings:
+        model = ""
+        reasoning_effort = ""
+        request_timeout_seconds: float | None = 1.0
+
+    def fake_settings(profile: str = "node4"):
+        calls.append(profile)
+        return FakeSettings()
+
+    monkeypatch.setattr(n4, "_node4_settings", fake_settings)
+    runner = n4._default_vision_runner()
+    assert calls == ["node4-vision"]
+    assert callable(runner)
+
+
 @REAL_BUILD
 def test_materialized_lint_tool_self_checks_candidate_plan(tmp_path: Path) -> None:
     """工作目录里的 lint.js 能合并候选 plan 并跑 build.js --plan 输出 lint 分数。"""
