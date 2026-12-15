@@ -370,6 +370,8 @@ uv run chipflow-node3 --lcsc C42376977 --catalog-only  # 只生成 recipe 目录
 的 error 始终必须为 0。失败只带 `findings` 与 `redraw_suggestions` 回节点 4，
 节点 5 不做半自动修复。第 2 次仍有 error → `needs_human`。
 
+**图面文字**：构建后统一修补 `.esch2`：器件只显示器件值（无值不显示），隐藏网络名（导线 `NET` 保留网名用于电气连接）。
+
 **输出**：`work/node5/<LCSC>/{build_attempt_<n>.json, attempt_<n>/<name>.eprj3}`。
 
 **退出码**：`0` 通过；`3` 回节点 4 重画；`2` 举手交人；`1` 环境 / 输入失败。
