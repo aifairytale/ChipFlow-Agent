@@ -1,0 +1,22 @@
+# node6 人审回退判断：只读文本 + 读图，不写文件、不执行 shell、不联网
+# - 输入是节点 5 产出的 design.json / build_report.json 与原理图截图
+# - 输出 decision JSON 走 final_response，由 Python 决定回退节点
+# - 看图是为了核对人审意见；不允许 agent 直接改 design.json
+- id: persistent-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: false
+    edit: false
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()

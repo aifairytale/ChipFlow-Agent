@@ -21,6 +21,8 @@ chipflow-node1 = "chipflow.workflow.node1:main"
 chipflow-node2 = "chipflow.workflow.node2_extract:main"
 chipflow-node3 = "chipflow.workflow.node3_recipe:main"
 chipflow-node4 = "chipflow.workflow.node4_schematic:main"
+chipflow-node5 = "chipflow.workflow.node5_build:main"
+chipflow-node6 = "chipflow.workflow.node6_review:main"
 
 [build-system]
 requires = ["hatchling"]
