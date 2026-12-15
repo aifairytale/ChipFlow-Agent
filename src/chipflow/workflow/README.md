@@ -42,7 +42,7 @@
 | 节点 1 | 需求留档 + 下载芯片数据手册 PDF | 否（纯脚本） | `datasheet.pdf`、`meta.json` |
 | 节点 2 | 把 PDF 抽取成结构化数据手册结论 | 是（DSH Agent，profile `node2`） | `datasheet.json`、`extraction_report.json` |
 | 节点 3 | 选 recipe、落参数、生成电路级设计 | 是（DSH Agent，profile `node3`） | `recipe_plan.json`、`design.json`、`recipe_report.json` |
-| 节点 4 | 单次 agent 绘原理图几何（geometry_base → 开卷/联网/读图 → design.json）；节点 5 构建后看截图做唯一一次视觉自检并局部修补（不重画） | 是（DSH Agent，profile `node4` / `node4-vision`） | `design.json`（含 sch）、`geometry_report.json`、`repair_report.json` |
+| 节点 4 | 单次 agent 绘原理图几何（geometry_base → 开卷/联网/读图 → design.json）；节点 5 构建后看截图做唯一一次视觉自检并局部修补（不重画）；绘图可选 DSH（默认）或 Codex Agent（`--agent codex`） | 是（DSH Agent，profile `node4` / `node4-vision`；可选本地 Codex `gpt-6.3-astra` / `medium`） | `design.json`（含 sch）、`geometry_report.json`、`codex_turn.json`（Codex 模式）、`repair_report.json` |
 | 节点 5 | 把节点 4 的几何交给 `build.js` 落盘、跑门禁并截图返回节点 4 | 否（纯脚本） | `.eprj3`、截图、`build_attempt_<n>.json` |
 | 节点 6 | 对 `.eprj3` 截图，人审核，Agent 判断回退 | 截图 / 人审 + Agent（profile `node6`） | 截图、`review_report.json` |
 
@@ -138,8 +138,14 @@ flowchart LR
 | `CHIPFLOW_EPRJ3_SKILL` | easyeda-eprj3-skill 路径 | `<repo>/easyeda-eprj3-skill` |
 | `LCEDA_PRO_CLI` / `EASYEDA_PRO_CLI` | EDA CLI 绝对路径 | 自动从 PATH 探测 |
 | `CHIPFLOW_PROFILES_DIR` | profile 源目录 | `<repo>/dsh/profiles` |
+| `CHIPFLOW_AGENT` | 节点 4 绘图 agent（`dsh` / `codex`） | `dsh` |
+| `CHIPFLOW_CODEX_PYTHON` | Codex 虚拟环境 Python（openai_codex SDK 所在） | `C:\Users\Administrator\Desktop\codex\.venv\Scripts\python.exe` |
+| `CHIPFLOW_CODEX_MODEL` / `CHIPFLOW_CODEX_REASONING_EFFORT` | Codex 模型 / 思考强度 | `gpt-6.3-astra` / `medium` |
+| `CHIPFLOW_CODEX_PROXY` | Codex 显式代理 | `http://127.0.0.1:7890` |
+| `CHIPFLOW_CODEX_TIMEOUT` | Codex 单次调用超时秒数（可选） | 不设上限 |
 
-> 模型连接参数不建议写死在代码里；节点内统一走 `chipflow.agent.dsh` 的 `load_settings()`。
+> 模型连接参数不建议写死在代码里；DSH 节点统一走 `chipflow.agent.dsh` 的 `load_settings()`，
+> 节点 4 的 Codex runner 走 `chipflow.agent.codex` 的 `load_settings()`（子进程中再调用 SDK）。
 
 ---
 
@@ -169,6 +175,8 @@ uv run chipflow-node3 --lcsc C42376977
 
 # 节点 4：geometry_base → 单次 agent（开卷读门禁、联网搜画法、看手册图）→ design.json
 uv run chipflow-node4 --lcsc C42376977
+# 可选：用本地 Codex Agent（简短提示词，直接编辑 design.json 补全 sch）
+uv run chipflow-node4 --lcsc C42376977 --agent codex
 
 # 节点 5：build.js 构建 + 四组门禁 + 截图 → .eprj3 / build_attempt_<n>.json
 uv run chipflow-node5 --lcsc C42376977
@@ -471,7 +479,8 @@ uv run pytest -q
 | `tests/test_datasheet_spec.py` | `datasheet.json` schema 与验收规则 |
 | `tests/test_node2.py` | 抽取管线、JSON 容错、重试、需求 / 引脚冲突、CLI |
 | `tests/test_node3.py` | recipe 计划校验、组装、连通性、重试；3 个真实 `recipe.js` / `build.js` 集成测试 |
-| `tests/test_node4.py` | 单次绘图（geometry_base → 开卷/联网/读图 → design.json）、纯 Python sheetAt 换算、无 lint/构建/截图自检、节点 5 后视觉自检与局部 patch（一次限制、失败保留原文件）、profile |
+| `tests/test_node4.py` | 单次绘图（geometry_base → 开卷/联网/读图 → design.json）、纯 Python sheetAt 换算、无 lint/构建/截图自检、节点 5 后视觉自检与局部 patch（一次限制、失败保留原文件）、profile、Codex Agent 简短提示词与 design.json 直接编辑/校验/失败恢复 |
+| `tests/test_codex_agent.py` | Codex runner 默认配置（gpt-6.3-astra / medium / 7890 显式代理）、环境变量覆盖、子进程协议与错误回传 |
 | `tests/test_node5.py` | 阈值 / 门禁判定、尝试次数、findings 与局部修补建议、构建后截图写入报告、截图失败只记录；1 个真实 `build.js` 集成测试 |
 | `tests/test_node6.py` | 截图成功 / 失败、人审包、通过 / 回退 / clarify、重试、`interrupt()` 与图路由 |
 

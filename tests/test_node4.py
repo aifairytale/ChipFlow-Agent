@@ -963,3 +963,287 @@ def test_visual_runner_uses_dedicated_read_only_profile(monkeypatch) -> None:
     runner = n4._default_vision_runner()
     assert calls == ["node4-vision"]
     assert callable(runner)
+
+
+# ---------------------------------------------------------------------------
+# Codex Agent（简短提示词 + 直接编辑 design.json）
+# ---------------------------------------------------------------------------
+class FakeCodexRunner:
+    """模拟 Codex：在 work_dir/design.json 里直接写入 sch，返回最终文本。"""
+
+    def __init__(self, mutator=None, reply: str = "已完成原理图布局布线。") -> None:
+        self.mutator = mutator
+        self.reply = reply
+        self.calls: list[tuple[str, str]] = []
+
+    @staticmethod
+    def _default_edit(design_path: Path) -> None:
+        data = json.loads(design_path.read_text(encoding="utf-8"))
+        data["sch"] = {
+            "place": DRAW_OK["place"],
+            "frames": DRAW_OK["frames"],
+            "wires": [
+                {**wire, "label": True} for wire in DRAW_OK["wires"]
+            ],
+            "flags": DRAW_OK["flags"],
+            "ports": DRAW_OK["ports"],
+            "notes": DRAW_OK["notes"],
+        }
+        design_path.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def __call__(self, system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+        self.calls.append((system_prompt, user_prompt))
+        design_path = Path(work_dir) / "design.json"
+        if self.mutator is not None:
+            self.mutator(design_path)
+        else:
+            self._default_edit(design_path)
+        return self.reply
+
+
+def test_codex_prompt_is_short_and_explains_design_json_edit() -> None:
+    prompt = n4.build_codex_draw_prompt(
+        design_path=Path("work/node4/C15051/design.json"),
+        datasheet_path=Path("work/node4/C15051/datasheet.json"),
+        requirement_path=Path("work/node4/C15051/requirement.json"),
+        geometry_path=Path("work/node4/C15051/geometry_base.json"),
+        pages_path=Path("work/node4/C15051/pages"),
+    )
+    assert len(n4.CODEX_SYSTEM_PROMPT) < 400
+    assert len(prompt) < 1600
+    assert "design.json" in n4.CODEX_SYSTEM_PROMPT
+    assert "sch" in n4.CODEX_SYSTEM_PROMPT
+    for needle in (
+        "design.json",
+        "geometry_base.json",
+        '"sch"',
+        "pins[].at",
+        "sheetAt",
+        "10",
+        "wire.label",
+        "place",
+        "frames",
+        "wires",
+        "flags",
+        "powers",
+        "pcb/board",
+    ):
+        assert needle in prompt
+    # Codex 用简短提示词，不注入 DSH 的分步算法/评分表/工具清单。
+    for dsh_only in ("eprj3 评分标准", "第一步", "web_search", "read_image", "L001"):
+        assert dsh_only not in prompt
+        assert dsh_only not in n4.CODEX_SYSTEM_PROMPT
+
+
+def test_codex_prompt_matches_doc() -> None:
+    doc = (
+        Path(__file__).resolve().parents[1] / "docs" / "node4-schematic-geometry.md"
+    ).read_text(encoding="utf-8")
+    marker = (
+        "### 3.4 Codex Agent 绘图提示词（`CODEX_SYSTEM_PROMPT` / "
+        "`CODEX_USER_TEMPLATE`）\n"
+    )
+    section = doc[doc.index(marker) + len(marker) :]
+    blocks = []
+    cursor = 0
+    while len(blocks) < 2:
+        start = section.index("```text\n", cursor) + len("```text\n")
+        end = section.index("\n```\n", start)
+        blocks.append(section[start:end])
+        cursor = end + 1
+    assert blocks[0] == n4.CODEX_SYSTEM_PROMPT.strip()
+    assert blocks[1] == n4.CODEX_USER_TEMPLATE.strip()
+
+
+def test_draw_codex_reads_design_json_and_normalizes_geometry(tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+    runner = FakeCodexRunner()
+
+    result = n4.draw(
+        state,
+        runner=runner,
+        agent="codex",
+        geometry_fn=_fake_geometry,
+    )
+
+    assert result["status"] == "ok", result.get("error")
+    assert len(runner.calls) == 1
+    system_prompt, user_prompt = runner.calls[0]
+    assert system_prompt.strip() == n4.CODEX_SYSTEM_PROMPT.strip()
+    assert "eprj3 评分标准" not in user_prompt
+    assert "工作目录" in user_prompt
+
+    final = json.loads((out_dir / "design.json").read_text(encoding="utf-8"))
+    assert final["parts"] == design_2part()["parts"]
+    assert final["blocks"] == design_2part()["blocks"]
+    assert final["sch"]["place"] == DRAW_OK["place"]
+    assert final["sch"]["frames"] == DRAW_OK["frames"]
+    assert all(wire["label"] is False for wire in final["sch"]["wires"])
+    assert final["sch"]["flags"] == DRAW_OK["flags"]
+    assert "pcb" not in final and "board" not in final
+    assert (out_dir / "design.codex.json").is_file()
+    assert (out_dir / "placement_plan.json").is_file()
+    assert (out_dir / "wiring_plan.json").is_file()
+    report = result["geometry_report"]
+    assert report["agent_backend"] == "codex"
+    assert report["attempts"] == {"draw": 1}
+    assert report["status"] == "ok"
+
+
+def test_draw_codex_rejects_circuit_changes_and_restores_design(
+    tmp_path: Path,
+) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+
+    def mutate(design_path: Path) -> None:
+        data = json.loads(design_path.read_text(encoding="utf-8"))
+        data["parts"][0]["value"] = "99uF"
+        data["sch"] = {**DRAW_OK}
+        design_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    runner = FakeCodexRunner(mutate)
+    result = n4.draw(
+        state, runner=runner, agent="codex", geometry_fn=_fake_geometry
+    )
+
+    assert result["status"] == "failed"
+    assert "修改了电路定义" in result["error"]
+    assert len(runner.calls) == 1
+    restored = json.loads((out_dir / "design.json").read_text(encoding="utf-8"))
+    assert restored == design_2part()
+    assert (out_dir / "design.codex.json").is_file()
+
+
+def test_draw_codex_rejects_pcb_board_and_missing_sch(tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+
+    def add_pcb(design_path: Path) -> None:
+        data = json.loads(design_path.read_text(encoding="utf-8"))
+        data["sch"] = {**DRAW_OK}
+        data["pcb"] = {}
+        design_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    result = n4.draw(
+        state,
+        runner=FakeCodexRunner(add_pcb),
+        agent="codex",
+        geometry_fn=_fake_geometry,
+    )
+    assert result["status"] == "failed"
+    assert "禁止字段" in result["error"]
+    assert (out_dir / "design.json").read_text(encoding="utf-8").find("sch") == -1
+
+    no_edit = FakeCodexRunner(lambda _path: None)
+    result = n4.draw(
+        state, runner=no_edit, agent="codex", geometry_fn=_fake_geometry
+    )
+    assert result["status"] == "failed"
+    assert "缺少 sch" in result["error"]
+
+
+def test_draw_codex_restores_design_on_geometry_failure(tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+
+    def bad_wire(design_path: Path) -> None:
+        data = json.loads(design_path.read_text(encoding="utf-8"))
+        data["sch"] = {
+            **DRAW_OK,
+            "wires": [
+                {
+                    "net": "VIN",
+                    "points": [[180, 400], [180, 510], [280, 510]],
+                    "label": False,
+                },
+                {
+                    "net": "GND",
+                    "points": [[220, 400], [220, 540], [320, 540]],
+                    "label": False,
+                },
+            ],
+        }
+        design_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    runner = FakeCodexRunner(bad_wire)
+    result = n4.draw(
+        state, runner=runner, agent="codex", geometry_fn=_fake_geometry
+    )
+
+    assert result["status"] == "needs_human"
+    assert len(runner.calls) == 1
+    restored = json.loads((out_dir / "design.json").read_text(encoding="utf-8"))
+    assert restored == design_2part()
+    raw = json.loads((out_dir / "design.codex.json").read_text(encoding="utf-8"))
+    assert "sch" in raw
+
+
+def test_draw_rejects_unknown_agent(tmp_path: Path) -> None:
+    state, _, _ = make_inputs(tmp_path)
+    runner = FakeRunner([])
+    result = n4.draw(state, runner=runner, agent="bogus")
+    assert result["status"] == "failed"
+    assert "未知 agent" in result["error"]
+    assert runner.calls == []
+
+
+def test_default_runner_codex_uses_codex_module(monkeypatch, tmp_path: Path) -> None:
+    from chipflow.agent import codex
+
+    codex_settings = codex.CodexSettings(model="gpt-test", reasoning_effort="medium")
+    calls: list[dict] = []
+
+    monkeypatch.setattr(codex, "load_settings", lambda: codex_settings)
+
+    def fake_run(
+        system_prompt: str,
+        user_prompt: str,
+        work_dir: Path,
+        *,
+        settings=None,
+        result_path=None,
+    ) -> str:
+        calls.append(
+            {
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "work_dir": work_dir,
+                "settings": settings,
+                "result_path": result_path,
+            }
+        )
+        return "ok"
+
+    monkeypatch.setattr(codex, "run_agent_turn", fake_run)
+    runner = n4._default_runner("codex")
+    assert runner("sys", "user", tmp_path) == "ok"
+    assert calls[0]["settings"] is codex_settings
+    assert Path(calls[0]["result_path"]) == tmp_path / "codex_turn.json"
+
+
+def test_cli_dump_prompt_codex(monkeypatch, capsys, tmp_path: Path) -> None:
+    state, _, out_dir = make_inputs(tmp_path)
+    monkeypatch.setattr(
+        n4,
+        "run_geometry",
+        lambda _design_path, _project: geometry_base_for_place(),
+    )
+    rc = n4.main(
+        [
+            "--lcsc",
+            LCSC,
+            "--design",
+            state["design_path"],
+            "--out-dir",
+            str(out_dir),
+            "--agent",
+            "codex",
+            "--dump-prompt",
+        ]
+    )
+    out = capsys.readouterr()
+    assert rc == 0
+    assert "CODEX SYSTEM PROMPT" in out.out
+    assert "CODEX USER PROMPT" in out.out
+    assert "NODE4 SYSTEM PROMPT" not in out.out
+    assert "pins[].at" in out.out
