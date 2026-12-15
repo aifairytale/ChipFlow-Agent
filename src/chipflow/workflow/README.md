@@ -35,14 +35,15 @@
 
 本目录是 ChipFlow 的 **DCDC 电源链路**实现（仓库标准路径 `src/chipflow/workflow/`）：把一句自然语言需求和一个 LCSC 器件编号，加工成下游可以继续使用的结构化设计输入。
 
-当前已落地五个节点（节点 4 的几何绘制仍未实现）：
+当前已落地六个节点：
 
 | 节点 | 一句话职责 | 是否需要模型 | 核心产物 |
 | --- | --- | --- | --- |
 | 节点 1 | 需求留档 + 下载芯片数据手册 PDF | 否（纯脚本） | `datasheet.pdf`、`meta.json` |
 | 节点 2 | 把 PDF 抽取成结构化数据手册结论 | 是（DSH Agent，profile `node2`） | `datasheet.json`、`extraction_report.json` |
 | 节点 3 | 选 recipe、落参数、生成电路级设计 | 是（DSH Agent，profile `node3`） | `recipe_plan.json`、`design.json`、`recipe_report.json` |
-| 节点 5 | 把节点 4 的几何交给 `build.js` 落盘并跑门禁 | 否（纯脚本） | `.eprj3`、`build_attempt_<n>.json` |
+| 节点 4 | 单次 agent 绘原理图几何（geometry_base → 开卷/联网/读图 → design.json）；节点 5 构建后看截图做唯一一次视觉自检并局部修补（不重画） | 是（DSH Agent，profile `node4` / `node4-vision`） | `design.json`（含 sch）、`geometry_report.json`、`repair_report.json` |
+| 节点 5 | 把节点 4 的几何交给 `build.js` 落盘、跑门禁并截图返回节点 4 | 否（纯脚本） | `.eprj3`、截图、`build_attempt_<n>.json` |
 | 节点 6 | 对 `.eprj3` 截图，人审核，Agent 判断回退 | 截图 / 人审 + Agent（profile `node6`） | 截图、`review_report.json` |
 
 **设计约束**（与根 README 的「古法编程」一致）：
@@ -52,10 +53,10 @@
 - **不猜、不补**：手册没写的内容写 `missing[]`；冲突写 `conflicts[]`；解决不了就**硬停「举手」**，不带着错误进入下一节点。
 - **边界明确**：本目录不写 `sch` / `pcb` / `board` 几何，不做 OCR，不选备选料（节点 4 负责），不替用户修改需求。
 
-> 当前形态是**五个独立的 LangGraph 子图**，通过 `langgraph.json` 分别注册为
-> `node1` / `node2` / `node3` / `node5` / `node6`，由命令行按顺序串起来；节点 4
-> （几何绘制）尚未实现，节点 5 的输入是符合节点 4 几何契约的 `design.json`。
-> 一条或多条链路合成一张总状态机的工作仍在路线图上。
+> 当前形态是**六个独立的 LangGraph 子图**，通过 `langgraph.json` 分别注册为
+> `node1` / `node2` / `node3` / `node4` / `node5` / `node6`，由命令行按顺序串起来；
+> 节点 4 先单次绘图写 `design.json`，节点 5 构建并截图后把截图与不合格项返回节点 4
+> 做唯一一次视觉自检与局部修补。一条或多条链路合成一张总状态机的工作仍在路线图上。
 
 ---
 
@@ -66,10 +67,11 @@ flowchart LR
     R["一句需求<br/>+ LCSC 编号"] --> N1["节点 1<br/>需求获取 + PDF 下载"]
     N1 -->|"datasheet.pdf<br/>meta.json"| N2["节点 2<br/>PDF 结构化抽取"]
     N2 -->|"datasheet.json"| N3["节点 3<br/>recipe 选型 + 参数化"]
-    N3 -->|"design.json<br/>（仅电路）"| N4["节点 4（未实现）<br/>原理图几何绘制"]
-    N4 -->|"design.json<br/>（含 sch 几何）"| N5["节点 5<br/>build.js 构建门禁"]
+    N3 -->|"design.json<br/>（仅电路）"| N4["节点 4<br/>单次 agent 绘几何<br/>（geometry_base → design.json）"]
+    N4 -->|"design.json<br/>（含 sch 几何）"| N5["节点 5<br/>build.js 门禁 + 截图"]
     N5 -->|"build_report ok"| N6["节点 6<br/>截图 + 人审核"]
-    N5 -.->|"error / 第1次低分<br/>最多 2 次（重试1次）"| N4
+    N5 -.->|"截图 + 不合格项<br/>唯一一次视觉自检<br/>只局部修补（不重画）<br/>最多 2 次构建（重试1次）"| N4
+    N4 -.->|"有局部改动 / 需重试"| N5
     N6 -.->|"选型问题"| N3
     N6 -.->|"几何问题"| N4
     N6 -.->|"构建问题"| N5
@@ -102,10 +104,12 @@ flowchart LR
 | `node2_extract.py` | 节点 2 子图 + CLI | 提示词、JSON 解析、schema 校验、需求冲突、本地库引脚比对、重试与举手 |
 | `recipe_prepare.py` | 节点 3 的目录生成 | 调 `recipe.js list --json`，把 recipe 摘要整理成 `recipe_catalog.json` |
 | `node3_recipe.py` | 节点 3 子图 + CLI | 提示词、`recipe_plan` 校验、recipe 合并 / custom 落盘、连通性校验、`build.js --geometry` 校验与重试 |
-| `node5_build.py` | 节点 5 子图 + CLI | 调 `build.js --schematic-only`，读四组门禁，按 R3 判定 ok / redraw / needs_human |
+| `node4_schematic.py` | 节点 4 子图 + CLI | 单次 agent 绘图（geometry_base → 开卷/联网/读图 → design.json）；节点 5 后 `--review` 读取截图与不合格项做唯一一次视觉自检 + 局部 patch（不重画） |
+| `node5_build.py` | 节点 5 子图 + CLI | 调 `build.js --schematic-only`，应用图面文字规则并截图，读四组门禁，按 R3 判定 ok / redraw / needs_human |
 | `node6_review.py` | 节点 6 子图 + CLI | 截图、人审 `interrupt()`、提示词、Agent 回退判断、`review_report.json` |
+| `screenshot.py` | 共用截图封装 | `eda.js screenshot`，节点 5（返回节点 4 视觉自检）与节点 6（人审交付）共用，各自绑定 attempt |
 
-五个节点各自定义自己的 State `TypedDict`（见第 12 节），通过 `work/` 目录下的 JSON 交接，不共享可变全局状态。
+六个节点各自定义自己的 State `TypedDict`（见第 12 节），通过 `work/` 目录下的 JSON 交接，不共享可变全局状态。
 
 ---
 
@@ -163,12 +167,17 @@ uv run chipflow-node2 --lcsc C42376977 --requirement "12V 转 5V 2A DCDC"
 # 节点 3：datasheet.json → recipe 选型 + 参数化 → design.json
 uv run chipflow-node3 --lcsc C42376977
 
-# 节点 4：几何绘制（尚未实现）；准备好含 sch 几何的 work/node4/<LCSC>/design.json 后：
+# 节点 4：geometry_base → 单次 agent（开卷读门禁、联网搜画法、看手册图）→ design.json
+uv run chipflow-node4 --lcsc C42376977
 
-# 节点 5：build.js 构建 + 四组门禁 → .eprj3 / build_attempt_<n>.json
+# 节点 5：build.js 构建 + 四组门禁 + 截图 → .eprj3 / build_attempt_<n>.json
 uv run chipflow-node5 --lcsc C42376977
 
-# 节点 6：截图 + 人审（p 通过；或给修改意见由 Agent 判断回退）
+# 节点 4：节点 5 构建后唯一一次视觉自检 + 局部修补（读取节点 5 最新截图与不合格项，不重画）
+uv run chipflow-node4 --lcsc C42376977 --review
+
+# 若 --review 报告 changed=true，重跑节点 5（第 2 次构建）；然后节点 6
+uv run chipflow-node5 --lcsc C42376977
 uv run chipflow-node6 --lcsc C42376977
 ```
 
@@ -219,13 +228,20 @@ work/
    ├─ design.json               # 确定性代码落成的电路级设计（无几何）
    └─ recipe_report.json        # 策略 / 重试 / 耗时 / apply 说明 / 错误
 └─ node4/<LCSC>/
-   └─ design.json               # 节点 4 产出的含 sch 几何设计（未实现）
+   ├─ design.json               # 节点 4 产出的含 sch 几何设计（局部修补后会更新）
+   ├─ geometry_base.json        # build.js --geometry 预生成的引脚局部坐标
+   ├─ geometry_placed.json      # 纯 Python 换算的 pins[].sheetAt
+   ├─ geometry_plan.json / geometry_report.json
+   ├─ repair_report.json        # 节点 5 后唯一一次视觉自检 + 局部修补报告
+   ├─ design.before_repair_<n>.json
+   └─ review/attempt_<n>/       # 节点 5 截图副本（node4-vision read_image）
 └─ node5/<LCSC>/
-   ├─ build_attempt_<n>.json    # 每次构建的汇总门禁报告（不覆盖旧报告）
+   ├─ build_attempt_<n>.json    # 每次构建的汇总门禁报告（不覆盖旧报告；含 screenshots/screenshot）
    ├─ build_raw_attempt_<n>.json# build.js 的原始报告
    ├─ build_exhausted.json      # 超过 2 次时的举手记录（可选）
    └─ attempt_<n>/
       ├─ design.json            # 本次构建用的设计快照
+      ├─ screenshots/           # 节点 5 截图（返回节点 4 视觉自检）
       └─ <name>.eprj3           # build.js 生成的工程
 └─ node6/<LCSC>/attempt_<n>/
    ├─ design.json              # 节点 5 设计快照的只读副本
@@ -362,19 +378,21 @@ uv run chipflow-node3 --lcsc C42376977 --catalog-only  # 只生成 recipe 目录
 2. `attempt = 已有 build_attempt_*.json 的最大编号 + 1`，上限 2 次（首次 + 仅允许重试 1 次）。
 3. 新建 `attempt_<n>/`，把 `design.json` 快照复制进去。
 4. 跑 `build.js --design ... --dir attempt_<n> --schematic-only --force --report ...`。
-5. 从报告读取 validate / ERC / intent / lint（+ 客户端 schDrc / audit）。
-6. 判定 `ok` / `redraw` / `needs_human`，写 `build_attempt_<n>.json`。
+5. 应用图面文字规则（器件只显示值、隐藏网络名），调 `eda.js screenshot` 截图（失败只记录，不改变构建结论）。
+6. 从报告读取 validate / ERC / intent / lint（+ 客户端 schDrc / audit）。
+7. 判定 `ok` / `redraw` / `needs_human`，写 `build_attempt_<n>.json`（含 `screenshots` / `screenshot`）。
 
 **阈值**：第 1 次要求 lint 100 分；第 2 次（唯一一次重试）不再要求 lint 分数，
 只要没有 error 且 audit 通过即通过；validate / ERC / intent / lint / audit / schDrc
-的 error 始终必须为 0。失败只带 `findings` 与 `redraw_suggestions` 回节点 4，
+的 error 始终必须为 0。失败只带截图、`findings` 与 `redraw_suggestions` 回节点 4；
+节点 4 做**唯一一次**视觉自检并只对有问题的地方做局部修补（不重画），由调用方重跑节点 5。
 节点 5 不做半自动修复。第 2 次仍有 error → `needs_human`。
 
 **图面文字**：构建后统一修补 `.esch2`：器件只显示器件值（无值不显示），隐藏网络名（导线 `NET` 保留网名用于电气连接）。
 
-**输出**：`work/node5/<LCSC>/{build_attempt_<n>.json, attempt_<n>/<name>.eprj3}`。
+**输出**：`work/node5/<LCSC>/{build_attempt_<n>.json, attempt_<n>/<name>.eprj3, attempt_<n>/screenshots/}`。
 
-**退出码**：`0` 通过；`3` 回节点 4 重画；`2` 举手交人；`1` 环境 / 输入失败。
+**退出码**：`0` 通过；`3` 回节点 4 做视觉自检与局部修补；`2` 举手交人；`1` 环境 / 输入失败。
 
 ```powershell
 uv run chipflow-node5 --lcsc C42376977
@@ -426,7 +444,7 @@ uv run chipflow-node6 --lcsc C42376977 --feedback "R1 和 D1 重叠"
 | `recipe_catalog` / `recipe_plan` / `design` | 3 | recipe 目录、选型计划、电路级设计 |
 | `recipe_report` | 3 | 节点 3 的策略 / 重试 / apply / 耗时记录 |
 | `design_path` / `attempt` | 5 | 节点 4 的设计路径与本次构建序号 |
-| `build_report` | 5 | 四组门禁、评分、findings、重画建议 |
+| `build_report` | 5 | 四组门禁、评分、findings、局部修补建议、截图 |
 | `review_packet` / `review_report` | 6 | 人审包与最终审核结论 |
 | `status` / `error` | 1 / 2 / 3 / 5 / 6 | 本次运行结果与可读错误 |
 
@@ -453,7 +471,8 @@ uv run pytest -q
 | `tests/test_datasheet_spec.py` | `datasheet.json` schema 与验收规则 |
 | `tests/test_node2.py` | 抽取管线、JSON 容错、重试、需求 / 引脚冲突、CLI |
 | `tests/test_node3.py` | recipe 计划校验、组装、连通性、重试；3 个真实 `recipe.js` / `build.js` 集成测试 |
-| `tests/test_node5.py` | 阈值 / 门禁判定、尝试次数、findings 与重画建议；1 个真实 `build.js` 集成测试 |
+| `tests/test_node4.py` | 单次绘图（geometry_base → 开卷/联网/读图 → design.json）、纯 Python sheetAt 换算、无 lint/构建/截图自检、节点 5 后视觉自检与局部 patch（一次限制、失败保留原文件）、profile |
+| `tests/test_node5.py` | 阈值 / 门禁判定、尝试次数、findings 与局部修补建议、构建后截图写入报告、截图失败只记录；1 个真实 `build.js` 集成测试 |
 | `tests/test_node6.py` | 截图成功 / 失败、人审包、通过 / 回退 / clarify、重试、`interrupt()` 与图路由 |
 
 > `test_node3.py` 中 3 个集成测试与 `test_node5.py` 的真实 `build.js` 用例需要
@@ -477,8 +496,8 @@ uv run pytest -q
 - 只处理**电子版 PDF**（有文本层），不处理扫描件与手写件。
 - 节点 3 只产出**电路级** `design.json`，不产出 `sch` / `pcb` / `board` 几何。
 - recipe 合并后的 symbol / footprint 适配只为通过结构校验，不代表最终封装或料号。
-- 节点 4（原理图几何绘制）尚未实现；节点 5 以「含 `sch` 几何的 `design.json`」为输入，
-  可用符合节点 4 几何契约的文件先行验证。
+- 节点 4 绘图阶段不跑 `build.js --plan` / lint 自检 / 截图；构建、门禁与截图由节点 5 完成，
+  节点 4 只在节点 5 构建后做唯一一次视觉自检 + 局部修补（不重画）。
 - 节点 5 / 6 只构建原理图（`--schematic-only`），当前不绘制 PCB。
 
 **下一步**（与根 README 路线图一致）

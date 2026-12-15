@@ -1,7 +1,8 @@
-# node4 视觉自检：只读 + read_image，不写文件、不执行 shell、不联网
-# - 视觉审查只根据完整走线截图与 L001–L011 评分标准输出 verdict/violations
-# - 绘图阶段的联网/读图/lint.js 自检在 node4 profile；视觉自检用独立只读 profile，
-#   避免审查员被联网/shell 工具带偏或拉长耗时
+# node4 视觉自检 + 局部修补：只读 + read_image，不写文件、不执行 shell、不联网
+# - 节点 5 build.js 后把截图与不合格项返给节点 4；本 profile 只依据节点 5 截图、
+#   不合格项、当前 design.json 几何与 L001–L011 输出 verdict/violations/局部 patch
+# - 绘图阶段的联网/读图在 node4 profile；视觉自检用独立只读 profile，
+#   避免审查员被联网/shell 工具带偏或拉长耗时；patch 由 Python 校验后落盘
 - id: persistent-pwsh
   disabled: true
 - id: persistent-bash

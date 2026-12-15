@@ -24,9 +24,7 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -40,18 +38,21 @@ from langgraph.types import Command, interrupt
 
 from chipflow.workflow import datasheet as node1_datasheet
 from chipflow.workflow.recipe_prepare import skill_dir
+from chipflow.workflow.screenshot import (
+    SCREENSHOT_TIMEOUT_SECONDS,
+    ScreenshotError as _SharedScreenshotError,
+    ScreenshotRun,
+    Screenshoter,
+    run_screenshot as _shared_run_screenshot,
+)
 
 LOGGER = logging.getLogger("chipflow.node6")
 
 DEFAULT_BUILD_ROOT = Path("work") / "node5"
 DEFAULT_OUTPUT_ROOT = Path("work") / "node6"
-SCREENSHOT_TIMEOUT_SECONDS = 300
-SCREENSHOT_ATTEMPTS = 2  # 首次 + 客户端瞬时故障重试 1 次
 AGENT_ATTEMPTS = 2  # 首次 + 带校验错误重试 1 次
 TARGET_NODES = (3, 4, 5)
 
-# screenshoter(project_dir, screenshot_dir, base) -> ScreenshotRun
-Screenshoter = Callable[[Path, Path, Path], "ScreenshotRun"]
 # runner(system_prompt, user_prompt, work_dir) -> 模型最终文本
 Runner = Callable[[str, str, Path], str]
 
@@ -64,21 +65,12 @@ class InputError(Node6Error):
     """节点 5 报告缺失 / 未通过 / 工程不存在。"""
 
 
-class ScreenshotError(Node6Error):
+class ScreenshotError(Node6Error, _SharedScreenshotError):
     """截图命令无法执行 / 没有产出 PNG。"""
 
 
 class DecisionError(Node6Error):
     """Agent 输出的回退判断不合法。"""
-
-
-@dataclass(slots=True)
-class ScreenshotRun:
-    returncode: int
-    stdout: str
-    stderr: str
-    files: list[str]
-    attempts: int
 
 
 class Node6State(TypedDict, total=False):
@@ -108,17 +100,17 @@ SYSTEM_PROMPT = """\
 
 工作目录里有：
 - design.json：节点 4 输出的、含 sch 几何的声明式设计（器件、网络、坐标、导线）
-- build_report.json：节点 5 的构建报告（四组门禁、lint 分数、findings、重画建议）
+- build_report.json：节点 5 的构建报告（四组门禁、lint 分数、findings、局部修补建议）
 - screenshots/：本次构建的原理图截图（可用 read_image 查看每一页）
 
 回退目标只有三个：
 - 3：选型 / 参数问题——料号、封装、库存 / 可采购性、阻容值与分压 / 补偿 / 电感参数、BOM 与替代料、recipe 选型。改这类问题必须从节点 3 重新选型 / 参数化，不能靠重画绕开。
-- 4：几何 / 走线问题——器件重叠、导线穿符号、导线非正交、端点悬空、引脚未接、网络标签、分块与端口、极性方向、NC 误连线、版面分数。改这类问题由节点 4 重写 sch 几何。
-- 5：构建 / 门禁问题——build.js 没能正确落盘、报告与工程不一致、上次构建过期或环境故障、lint 分数异常（例如同一设计重画后分数反而下降）。只有确定不是设计内容本身的问题时才回 5。
+- 4：几何 / 走线问题——器件重叠、导线穿符号、导线非正交、端点悬空、引脚未接、网络标签、分块与端口、极性方向、NC 误连线、版面分数。改这类问题由节点 4 做视觉自检与局部修补（只改有问题的地方，不重画整图）。
+- 5：构建 / 门禁问题——build.js 没能正确落盘、报告与工程不一致、上次构建过期或环境故障、lint 分数异常（例如同一设计局部修补后分数反而下降）。只有确定不是设计内容本身的问题时才回 5。
 
 必须遵守的规则：
 1. 只处理人这次给出的意见；不要把“顺手优化”扩展成新需求，不修改用户需求与主 IC。
-2. 一条意见涉及多个节点时，选最早必须改的节点：3 < 4 < 5。选型错了不能只重画几何。
+2. 一条意见涉及多个节点时，选最早必须改的节点：3 < 4 < 5。选型错了不能只靠节点 4 局部修补几何。
 3. 不能因为截图上有空位、留白、颜色或字号就判回退；这些不是缺陷。
 4. 通过只能来自人的明确签字（“通过 / 没问题 / 可以交付 / OK”）。人只要提出任何修改意见，就不能 decision=approved。
 5. 意见无法定位（例如只有“再优化一下”，且截图与构建报告都看不出具体问题）时，decision=clarify，并用 clarify_question 写一个具体问题；不要猜。
@@ -231,7 +223,7 @@ def latest_build_report(build_root: Path, lcsc: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 截图（纯脚本）
+# 截图（纯脚本；实现见 screenshot.py，节点 5 与节点 6 共用）
 # ---------------------------------------------------------------------------
 def run_screenshot(
     project_dir: Path,
@@ -241,74 +233,12 @@ def run_screenshot(
     timeout: int = SCREENSHOT_TIMEOUT_SECONDS,
 ) -> ScreenshotRun:
     """调 `eda.js screenshot`；客户端瞬时失败重试 1 次。"""
-    root = Path(base)
-    script = root / "scripts" / "eda.js"
-    if not script.is_file():
-        raise ScreenshotError(f"找不到 eda.js：{script}")
-    if not Path(project_dir).is_dir():
-        raise ScreenshotError(f"工程目录不存在：{project_dir}")
-
-    command = [
-        "node",
-        "scripts/eda.js",
-        "screenshot",
-        "--dir",
-        str(Path(project_dir).resolve()),
-        "--out",
-        str(Path(screenshot_dir).resolve()),
-    ]
-    stdout = ""
-    stderr = ""
-    result: subprocess.CompletedProcess | None = None
-    attempts_used = 0
-
-    for attempt in range(1, SCREENSHOT_ATTEMPTS + 1):
-        attempts_used = attempt
-        # 每次尝试都清空输出目录，避免把上一次的部分截图当成本次证据。
-        if Path(screenshot_dir).exists():
-            shutil.rmtree(screenshot_dir)
-        Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="chipflow-node6-shot-") as tmp:
-            stdout_path = Path(tmp) / "stdout.txt"
-            stderr_path = Path(tmp) / "stderr.txt"
-            try:
-                with stdout_path.open("wb") as stdout_handle, stderr_path.open(
-                    "wb"
-                ) as stderr_handle:
-                    result = subprocess.run(
-                        command,
-                        cwd=str(root),
-                        stdout=stdout_handle,
-                        stderr=stderr_handle,
-                        timeout=timeout,
-                    )
-                stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
-                stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
-            except subprocess.TimeoutExpired:
-                stderr = f"eda.js screenshot 超时（>{timeout}s）"
-                continue
-            except OSError as exc:
-                raise ScreenshotError(f"eda.js screenshot 执行失败：{exc}") from exc
-
-        if result.returncode == 0:
-            break
-        LOGGER.warning(
-            "节点6 截图第 %d 次失败：%s", attempt, _tail(stderr, 1000)
+    try:
+        return _shared_run_screenshot(
+            project_dir, screenshot_dir, base, timeout=timeout
         )
-
-    files = sorted(
-        str(path.resolve())
-        for path in Path(screenshot_dir).rglob("*")
-        if path.suffix.lower() in {".png", ".jpg", ".jpeg"}
-    )
-    returncode = result.returncode if result is not None else 1
-    return ScreenshotRun(
-        returncode=returncode,
-        stdout=_tail(stdout),
-        stderr=_tail(stderr),
-        files=files,
-        attempts=attempts_used,
-    )
+    except _SharedScreenshotError as exc:
+        raise ScreenshotError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -487,7 +417,7 @@ def prepare(
         error = (
             f"节点 5 第 {build_report.get('attempt')} 次构建状态为 "
             f"{build_report.get('status')!r}，不能进入截图 / 人审；"
-            "请先回节点 4 重画，或重跑节点 5。"
+            "请先回节点 4 做视觉自检与局部修补（不重画），或重跑节点 5。"
         )
         LOGGER.error("节点6 拒绝启动：%s", error)
         return {"status": "failed", "error": error}

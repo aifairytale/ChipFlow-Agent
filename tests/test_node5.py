@@ -10,10 +10,27 @@ import pytest
 
 from chipflow.workflow import node5_build as n5
 from chipflow.workflow.recipe_prepare import skill_dir
+from chipflow.workflow.screenshot import ScreenshotRun
 
 LCSC = "C42376977"
 NODE_AVAILABLE = shutil.which("node") is not None
 SKILL_AVAILABLE = (skill_dir() / "scripts" / "build.js").is_file()
+
+
+@pytest.fixture(autouse=True)
+def _disable_real_screenshot(monkeypatch):
+    """单测不启动 EasyEDA 客户端：默认把截图替换成快速失败（只记录在报告里）。"""
+
+    def fake_screenshot(project_dir, screenshot_dir, base):
+        return ScreenshotRun(
+            returncode=1,
+            stdout="",
+            stderr="screenshot disabled in unit tests",
+            files=[],
+            attempts=1,
+        )
+
+    monkeypatch.setattr(n5, "run_screenshot", fake_screenshot)
 
 
 # ---------------------------------------------------------------------------
@@ -61,16 +78,17 @@ def design_with_geometry() -> dict:
             },
         ],
         "sch": {
-            "place": {"J1": [300, 300, 0], "R1": [600, 300, 0], "D1": [900, 300, 0]},
+            # J1 竖放（CTRL 在上、GND 在下），R1 / D1 两端整条引线各 200（L011 对称）。
+            "place": {"J1": [300, 300, 90], "R1": [500, 300, 0], "D1": [740, 300, 0]},
             "wires": [
-                {"net": "CTRL", "points": [[280, 300], [280, 340], [580, 340], [580, 300]]},
-                {"net": "LED_A", "points": [[620, 300], [880, 300]]},
-                {"net": "GND", "points": [[320, 300], [320, 260]]},
-                {"net": "GND", "points": [[920, 300], [920, 260]]},
+                {"net": "CTRL", "points": [[300, 280], [300, 300], [480, 300]]},
+                {"net": "LED_A", "points": [[520, 300], [720, 300]]},
+                {"net": "GND", "points": [[300, 320], [300, 360]]},
+                {"net": "GND", "points": [[760, 300], [960, 300]]},
             ],
             "flags": [
-                {"net": "GND", "at": [320, 260], "kind": "down"},
-                {"net": "GND", "at": [920, 260], "kind": "down"},
+                {"net": "GND", "at": [300, 360], "kind": "down"},
+                {"net": "GND", "at": [960, 300], "kind": "down"},
             ],
         },
     }
@@ -302,6 +320,44 @@ class TestBuild:
         )
         assert report["redraw_suggestions"]
         assert report["build"]["returncode"] == 1
+        # 截图失败只记录，不改变构建门禁结论
+        assert report["screenshots"] == []
+        assert "screenshot disabled" in report["screenshot"]["error"]
+
+    def test_build_takes_screenshot_for_node4_visual_check(self, tmp_path):
+        design = write_design(tmp_path)
+        out_dir = tmp_path / "node5"
+        shot_calls: list[tuple] = []
+
+        class FakeScreenshoter:
+            def __call__(self, project_dir, screenshot_dir, base):
+                shot_calls.append((project_dir, screenshot_dir, base))
+                screenshot_dir.mkdir(parents=True, exist_ok=True)
+                page = screenshot_dir / "P1.png"
+                page.write_bytes(b"\x89PNG\r\n\x1a\n")
+                return ScreenshotRun(
+                    returncode=0,
+                    stdout="ok",
+                    stderr="",
+                    files=[str(page.resolve())],
+                    attempts=1,
+                )
+
+        result = n5.build(
+            {"lcsc": LCSC, "design_path": str(design), "out_dir": str(out_dir)},
+            runner=FakeRunner(build_report(score=90, lint_errors=1), returncode=1),
+            screenshoter=FakeScreenshoter(),
+        )
+        assert result["status"] == "redraw"
+        report = json.loads(
+            (out_dir / LCSC / "build_attempt_1.json").read_text(encoding="utf-8")
+        )
+        assert len(shot_calls) == 1
+        assert report["screenshots"] == [report["screenshots"][0]]
+        assert Path(report["screenshots"][0]).is_file()
+        assert report["screenshot"]["error"] == ""
+        assert "回节点 4" in report["error"] and "不重画" in report["error"]
+        assert "视觉自检" in report["error"]
 
     def test_missing_geometry_is_input_failure(self, tmp_path):
         design = write_design(tmp_path, {"name": "no-geometry", "parts": []})

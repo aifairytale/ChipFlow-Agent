@@ -7,11 +7,12 @@
       2. 对本次尝试新建目录，跑 build.js（--schematic-only）
       3. 从 --report 读四组门禁：validate / ERC / intent / lint-layout
       4. 评分 score = max(0, 100 − Σ 权重)；error 恒为 0
-      5. 只允许重试一次：第 1 次失败产出 findings 与重画建议回节点 4；
+      5. 只允许重试一次：第 1 次失败（或首次通过后节点 4 视觉自检发现需局部修补）
+         产出 findings 与局部修补建议（并附截图）回节点 4；
          第 2 次不再要求 lint 分数，只要没有 error 就通过，否则举手交人
 
 边界：
-- 本节点不做任何半自动修复，也不改 design.json；重画统一由节点 4 完成。
+- 本节点不做任何半自动修复，也不改 design.json；视觉自检与局部修补统一由节点 4 完成。
 - 每次构建都新建 `attempt_<n>/` 与 `build_attempt_<n>.json`，旧结果不得当作本次证据。
 - 只构建原理图（`--schematic-only`）；当前 DCDC 链路不绘制 PCB。
 - 阈值：第 1 次要求 lint 100 分；第 2 次不再要求 lint 分数（threshold=0），
@@ -39,6 +40,11 @@ from langgraph.graph import END, START, StateGraph
 
 from chipflow.workflow import datasheet as node1_datasheet
 from chipflow.workflow.recipe_prepare import skill_dir
+from chipflow.workflow.screenshot import (
+    ScreenshotError,
+    Screenshoter,
+    run_screenshot,
+)
 
 LOGGER = logging.getLogger("chipflow.node5")
 
@@ -435,7 +441,7 @@ def build_suggestions(
     score: int,
     threshold: int,
 ) -> list[str]:
-    """给节点 4 的重画建议：只搬运门禁的 fix，不自行改设计。"""
+    """给节点 4 的局部修补建议：只搬运门禁的 fix，不自行改设计。"""
     suggestions: list[str] = []
     seen: set[str] = set()
     for item in findings:
@@ -460,7 +466,7 @@ def build_suggestions(
     if audit and audit.get("ok") is False:
         suggestions.append(
             "audit 显示生成工程与声明电路不一致：按 build 报告的 "
-            "missingPins / ncViolations 修正几何后重画。"
+            "missingPins / ncViolations 修正几何后局部修补（不重画整图）。"
         )
     return suggestions[:MAX_SUGGESTIONS]
 
@@ -560,7 +566,7 @@ def evaluate(
         status = "redraw"
         error = (
             f"构建门禁未通过（score={score}，threshold={threshold}，"
-            f"errors={errors_total}）；带 findings 回节点 4 重画。"
+            f"errors={errors_total}）；带截图与 findings 回节点 4 做一次视觉自检并局部修补（不重画）。"
         )
 
     return {
@@ -603,10 +609,16 @@ def build(
     state: Node5State,
     *,
     runner: BuildRunner | None = None,
+    screenshoter: Screenshoter | None = None,
     base: Path | None = None,
     attempt_override: int | None = None,
 ) -> dict[str, Any]:
-    """执行一次节点 5，返回 state 增量（不抛已知业务错误）。"""
+    """执行一次节点 5，返回 state 增量（不抛已知业务错误）。
+
+    build.js 落盘（并应用图面文字规则）后立即截图：截图与 findings 一并写入
+    `build_attempt_<n>.json`，由节点 4 做唯一一次视觉自检与局部修补（不重画）。
+    截图失败只记录在报告里，不把构建本身判失败；节点 6 仍会为交付另拍人审截图。
+    """
     started_at = _now_iso()
     started = time.monotonic()
 
@@ -692,6 +704,15 @@ def build(
                     _finding("validate", "error", detail or "设计结构校验失败")
                 ],
                 "redraw_suggestions": [f"[validate] {detail}".strip()],
+                "screenshots": [],
+                "screenshot": {
+                    "returncode": None,
+                    "attempts": 0,
+                    "stdout_tail": "",
+                    "stderr_tail": "",
+                    "files": [],
+                    "error": "build.js 未产出报告/工程，没有可返回节点 4 的截图。",
+                },
                 "design_path": str(design_snapshot.resolve()),
                 "design_source_path": str(design_path),
                 "project_dir": str(attempt_dir.resolve()),
@@ -730,6 +751,37 @@ def build(
             display_patch["patched"],
         )
 
+    # 构建完成后立即截图：返回给节点 4 做唯一一次视觉自检（带 findings / 不合格项）。
+    # 必须放在图面文字修补之后，截图才是最终交付形态。
+    active_screenshoter = screenshoter or run_screenshot
+    screenshot_info: dict[str, Any] = {
+        "returncode": None,
+        "attempts": 0,
+        "stdout_tail": "",
+        "stderr_tail": "",
+        "files": [],
+        "error": "",
+    }
+    screenshots: list[str] = []
+    try:
+        shot = active_screenshoter(attempt_dir, attempt_dir / "screenshots", root)
+        screenshot_info = shot.as_dict()
+        if shot.returncode != 0 or not shot.files:
+            screenshot_info["error"] = (
+                f"截图失败（退出码 {shot.returncode}，{shot.attempts} 次尝试）："
+                f"{shot.stderr or shot.stdout or '没有产出 PNG'}"
+            )
+        else:
+            screenshots = list(shot.files)
+    except ScreenshotError as exc:
+        screenshot_info["error"] = str(exc)
+    except Exception as exc:  # noqa: BLE001 - 截图异常只记录，不阻断构建报告
+        screenshot_info["error"] = f"截图异常：{exc}"
+    if screenshot_info.get("error"):
+        LOGGER.warning("节点5 截图不可用：%s", screenshot_info["error"])
+    else:
+        LOGGER.info("节点5 截图完成：%d 张", len(screenshots))
+
     evaluation = evaluate(raw_report, attempt=attempt, returncode=run.returncode)
     eprj3_files = sorted(
         str(path.resolve()) for path in attempt_dir.glob("*.eprj3")
@@ -750,6 +802,8 @@ def build(
         "design_source_path": str(design_path),
         "project_dir": str(attempt_dir.resolve()),
         "eprj3": eprj3_files[0] if eprj3_files else "",
+        "screenshots": screenshots,
+        "screenshot": screenshot_info,
         "build_report_path": str(Path(run.report_path).resolve()),
         "aggregated_report_path": str(report_path.resolve()),
         "build": {
@@ -795,6 +849,7 @@ def build(
 def build_graph(
     *,
     runner: BuildRunner | None = None,
+    screenshoter: Screenshoter | None = None,
     base: Path | None = None,
     attempt_override: int | None = None,
 ):
@@ -804,6 +859,7 @@ def build_graph(
         return build(
             state,
             runner=runner,
+            screenshoter=screenshoter,
             base=base,
             attempt_override=attempt_override,
         )
@@ -860,6 +916,8 @@ def main(argv: list[str] | None = None) -> int:
     if status == "ok":
         print("[节点5] 构建通过：", file=sys.stdout)
         print(f"  .eprj3            {report.get('eprj3', '')}")
+        for image in report.get("screenshots") or []:
+            print(f"  构建截图          {image}")
         print(f"  build 报告        {report.get('aggregated_report_path', '')}")
         print(f"  原始 build 报告   {report.get('build_report_path', '')}")
         print(
@@ -867,17 +925,29 @@ def main(argv: list[str] | None = None) -> int:
             f"（阈值 {report.get('threshold', 0)}，第 {report.get('attempt', 0)} 次）"
         )
         print(f"  工程目录          {report.get('project_dir', '')}")
+        if report.get("attempt") == 1 and not (report.get("screenshot") or {}).get("error"):
+            print(
+                f"  视觉自检          uv run chipflow-node4 --lcsc {report.get('lcsc', '')} --review"
+                "（节点4唯一一次看图与局部修补；无问题可直接进入节点6）"
+            )
         return 0
 
     if status == "redraw":
-        print("[节点5] 未通过，回节点 4 重画：", file=sys.stdout)
+        print("[节点5] 未通过：带截图与不合格项回节点 4 做视觉自检并局部修补（不重画）：", file=sys.stdout)
         print(
             f"  第 {report.get('attempt', 0)} 次 / 阈值 "
             f"{report.get('threshold', 0)} 分；当前 {report.get('score', 0)} 分"
         )
         for suggestion in report.get("redraw_suggestions") or []:
             print(f"  - {suggestion}")
+        for image in report.get("screenshots") or []:
+            print(f"  构建截图          {image}")
+        if (report.get("screenshot") or {}).get("error"):
+            print(f"  截图失败          {report['screenshot']['error']}")
         print(f"  build 报告        {report.get('aggregated_report_path', '')}")
+        print("  下一步            uv run chipflow-node4 --lcsc {lcsc} --review".format(
+            lcsc=report.get("lcsc", "")
+        ))
         return 3
 
     if status == "needs_human":
