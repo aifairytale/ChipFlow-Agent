@@ -129,6 +129,10 @@ build_exhausted.json        # 超过 2 次时的举手记录（可选）
 | `raw_build_report` | 原始报告全文（便于审计） |
 | `build.returncode` / `stdout_tail` / `stderr_tail` | 命令结果 |
 
+**图面文字**：构建完成后节点 5 统一修补 `.esch2` 属性——器件 `Name` 改为器件 `value`
+（没有值则隐藏），隐藏 `Value` 重复文本；电源符号/端口名称隐藏；导线的 `NET`
+属性保留网名（电气连接不变），用白色与隐藏可见性使网络名不在图面显示。
+
 **R4 留档**：每次构建都新建 `attempt_<n>/` 与 `build_attempt_<n>.json`，不用旧报告
 或旧截图冒充本次证据。`--force` 只清理 `attempt_<n>/` 里 skill 自有的 `sch/`、`pcb/`、
 `panel/`、`.tmp/`，不会碰 `design.json`。

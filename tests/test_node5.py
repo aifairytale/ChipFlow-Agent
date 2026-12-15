@@ -395,6 +395,110 @@ class TestBuild:
 
 
 # ---------------------------------------------------------------------------
+# 图面文字规则：器件只显示值（无值不显示），隐藏网络名
+# ---------------------------------------------------------------------------
+def _esch_line(head: dict, body: dict) -> str:
+    return (
+        json.dumps(head, ensure_ascii=False, separators=(",", ":"))
+        + "||"
+        + (json.dumps(body, ensure_ascii=False, separators=(",", ":")) if body else "")
+        + "|"
+    )
+
+
+def _read_esch(path: Path) -> list[tuple[dict, dict]]:
+    records: list[tuple[dict, dict]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "||" not in line:
+            continue
+        head_text, body_text = line.split("||", 1)
+        raw = body_text.rstrip("|")
+        records.append(
+            (json.loads(head_text), json.loads(raw) if raw.strip() else {})
+        )
+    return records
+
+
+def test_display_rules_show_part_value_and_hide_net_names(tmp_path):
+    project = tmp_path / "proj.eprj3"
+    sch = project / "sch" / "Schematic1" / "P1.esch2"
+    sch.parent.mkdir(parents=True)
+    records = [
+        ({"type": "COMPONENT", "ticket": 1, "id": "comp-r1"}, {}),
+        ({"type": "ATTR", "ticket": 2, "id": "a1"}, {
+            "key": "Designator", "value": "R1", "parentId": "comp-r1",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 3, "id": "a2"}, {
+            "key": "Name", "value": "0603WAF1003T5E", "parentId": "comp-r1",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 4, "id": "a3"}, {
+            "key": "Value", "value": None, "parentId": "comp-r1",
+        }),
+        ({"type": "COMPONENT", "ticket": 5, "id": "comp-r2"}, {}),
+        ({"type": "ATTR", "ticket": 6, "id": "a4"}, {
+            "key": "Designator", "value": "R2", "parentId": "comp-r2",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 7, "id": "a5"}, {
+            "key": "Name", "value": "RC0603F1000T5E", "parentId": "comp-r2",
+            "valueVisible": True,
+        }),
+        ({"type": "COMPONENT", "ticket": 8, "id": "flag-vin"}, {}),
+        ({"type": "ATTR", "ticket": 9, "id": "a6"}, {
+            "key": "Name", "value": "VIN", "parentId": "flag-vin",
+            "valueVisible": True,
+        }),
+        ({"type": "WIRE", "ticket": 10, "id": "wire-sw"}, {}),
+        ({"type": "ATTR", "ticket": 11, "id": "a7"}, {
+            "key": "NET", "value": "SW", "parentId": "wire-sw",
+            "valueVisible": False, "color": None,
+        }),
+    ]
+    sch.write_text(
+        "\n".join(_esch_line(head, body) for head, body in records) + "\n",
+        encoding="utf-8",
+    )
+    design = {
+        "parts": [
+            {"id": "R1", "value": "100k"},
+            {"id": "R2"},
+        ]
+    }
+    result = n5.apply_display_rules(project, design)
+    assert result == {"files": 1, "patched": 1}
+
+    by_id = {
+        (body.get("key"), body.get("parentId")): body
+        for _head, body in _read_esch(sch)
+        if _head.get("type") == "ATTR"
+    }
+    r1_name = by_id[("Name", "comp-r1")]
+    assert r1_name["value"] == "100k"
+    assert r1_name["valueVisible"] is True
+    assert r1_name["keyVisible"] is False
+    r2_name = by_id[("Name", "comp-r2")]
+    assert r2_name["value"] == ""
+    assert r2_name["valueVisible"] is False
+    flag_name = by_id[("Name", "flag-vin")]
+    assert flag_name["value"] == ""
+    assert flag_name["valueVisible"] is False
+    assert by_id[("Value", "comp-r1")]["valueVisible"] is False
+    net = by_id[("NET", "wire-sw")]
+    assert net["value"] == "SW"
+    assert net["valueVisible"] is False
+    assert net["color"] == "#FFFFFF"
+
+
+def test_display_rules_noop_without_schematic_files(tmp_path):
+    assert n5.apply_display_rules(tmp_path, {"parts": []}) == {
+        "files": 0,
+        "patched": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 真实 build.js 集成（离线可构建的最小原理图）
 # ---------------------------------------------------------------------------
 @pytest.mark.skipif(
