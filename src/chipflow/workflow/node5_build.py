@@ -7,14 +7,16 @@
       2. 对本次尝试新建目录，跑 build.js（--schematic-only）
       3. 从 --report 读四组门禁：validate / ERC / intent / lint-layout
       4. 评分 score = max(0, 100 − Σ 权重)；error 恒为 0
-      5. 失败产出 findings 与重画建议，回节点 4；第 5 次仍失败 → 举手交人
+      5. 只允许重试一次：第 1 次失败产出 findings 与重画建议回节点 4；
+         第 2 次不再要求 lint 分数，只要没有 error 就通过，否则举手交人
 
 边界：
 - 本节点不做任何半自动修复，也不改 design.json；重画统一由节点 4 完成。
 - 每次构建都新建 `attempt_<n>/` 与 `build_attempt_<n>.json`，旧结果不得当作本次证据。
 - 只构建原理图（`--schematic-only`）；当前 DCDC 链路不绘制 PCB。
-- 阈值：第 1–3 次要求 100 分；第 4–5 次 lint 放宽到 70 分；validate / ERC / intent /
-  lint 的 error 仍必须为 0。
+- 阈值：第 1 次要求 lint 100 分；第 2 次不再要求 lint 分数（threshold=0），
+  validate / ERC / intent / lint / audit / schDrc 的 error 仍必须为 0。
+- 图面文字：构建后统一修补 `.esch2`，器件只显示器件值（无值不显示），隐藏网络名。
 """
 
 from __future__ import annotations
@@ -42,10 +44,10 @@ LOGGER = logging.getLogger("chipflow.node5")
 
 DEFAULT_DESIGN_ROOT = Path("work") / "node4"
 DEFAULT_OUTPUT_ROOT = Path("work") / "node5"
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 2  # 首次 + 仅允许重试 1 次
 FULL_SCORE = 100
-RELAXED_SCORE = 70
-RELAX_SCORE_FROM_ATTEMPT = 4
+RELAXED_SCORE = 0  # 第二次起不再要求 lint 分数，只要求没有 error
+RELAX_SCORE_FROM_ATTEMPT = 2
 BUILD_TIMEOUT_SECONDS = 600
 MAX_SUGGESTIONS = 20
 
@@ -122,7 +124,7 @@ def _tail(text: str, limit: int = 4000) -> str:
 
 
 def threshold_for(attempt: int) -> int:
-    """第 1–3 次按 100 分；第 4 次起 lint 放宽到 70 分（R3）。"""
+    """第 1 次按 100 分；第 2 次（唯一一次重试）不再要求 lint 分数（threshold=0）。"""
     return RELAXED_SCORE if attempt >= RELAX_SCORE_FROM_ATTEMPT else FULL_SCORE
 
 
@@ -139,6 +141,128 @@ def next_attempt(out_dir: Path) -> int:
         if (number := _attempt_number(path)) is not None
     ]
     return (max(numbers) + 1) if numbers else 1
+
+
+# ---------------------------------------------------------------------------
+# 图面文字规则：器件只显示值（无值不显示），隐藏网络名
+# ---------------------------------------------------------------------------
+def _display_values(design: dict[str, Any]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for part in design.get("parts") or []:
+        if not isinstance(part, dict) or not part.get("id"):
+            continue
+        raw = part.get("value")
+        values[str(part["id"])] = str(raw).strip() if raw is not None else ""
+    return values
+
+
+def _format_esch_record(head: dict[str, Any], body: dict[str, Any]) -> str:
+    body_text = (
+        json.dumps(body, ensure_ascii=False, separators=(",", ":")) if body else ""
+    )
+    return (
+        json.dumps(head, ensure_ascii=False, separators=(",", ":"))
+        + "||"
+        + body_text
+        + "|"
+    )
+
+
+def _patch_esch_display(path: Path, values: dict[str, str]) -> bool:
+    """按图面规则修补一个 .esch2 文件；返回是否有改动。"""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    parsed: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
+    components: set[str] = set()
+    for line in lines:
+        if "||" not in line or not line.lstrip().startswith("{"):
+            parsed.append((line, None, None))
+            continue
+        head_text, body_text = line.split("||", 1)
+        try:
+            head = json.loads(head_text)
+            raw_body = body_text.rstrip("|")
+            body = json.loads(raw_body) if raw_body.strip() else {}
+        except json.JSONDecodeError:
+            parsed.append((line, None, None))
+            continue
+        if not isinstance(head, dict) or not isinstance(body, dict):
+            parsed.append((line, None, None))
+            continue
+        parsed.append((line, head, body))
+        if head.get("type") == "COMPONENT" and head.get("id"):
+            components.add(str(head["id"]))
+
+    designators: dict[str, str] = {}
+    for _line, head, body in parsed:
+        if not head or not body or head.get("type") != "ATTR":
+            continue
+        parent = str(body.get("parentId") or "")
+        if (
+            parent in components
+            and body.get("key") == "Designator"
+            and body.get("value")
+        ):
+            designators[parent] = str(body["value"])
+
+    changed = False
+    output: list[str] = []
+    for line, head, body in parsed:
+        if head is None or body is None or head.get("type") != "ATTR":
+            output.append(line)
+            continue
+        key = body.get("key")
+        parent = str(body.get("parentId") or "")
+        touched = False
+        if key == "Name" and parent in components:
+            body["keyVisible"] = False
+            if parent in designators:
+                value = values.get(designators[parent], "")
+                body["value"] = value
+                body["valueVisible"] = bool(value)
+            else:
+                # 电源符号 / 端口：隐藏网络名（保留 Global Net Name 等电气属性）
+                body["value"] = ""
+                body["valueVisible"] = False
+            touched = True
+        elif key == "Value" and parent in designators:
+            body["keyVisible"] = False
+            body["valueVisible"] = False
+            touched = True
+        elif key == "NET":
+            # 渲染器仍会画出 NET 文本；保留网名（电气连接依赖它），用白色隐藏显示。
+            body["valueVisible"] = False
+            body["keyVisible"] = False
+            body["color"] = "#FFFFFF"
+            touched = True
+        if touched:
+            changed = True
+            output.append(_format_esch_record(head, body))
+        else:
+            output.append(line)
+    if not changed:
+        return False
+    path.write_text("\n".join(output) + "\n", encoding="utf-8")
+    return True
+
+
+def apply_display_rules(project_dir: Path, design: dict[str, Any]) -> dict[str, int]:
+    """节点 5 构建后统一图面文字：器件显示值（无值不显示）、隐藏网络名。"""
+    values = _display_values(design)
+    files = 0
+    patched = 0
+    for path in sorted(Path(project_dir).rglob("*.esch2")):
+        if not path.is_file():
+            continue
+        files += 1
+        try:
+            if _patch_esch_display(path, values):
+                patched += 1
+        except OSError as exc:
+            LOGGER.warning("节点5 图面文字修补失败（%s）：%s", path, exc)
+    return {"files": files, "patched": patched}
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +471,11 @@ def evaluate(
     attempt: int,
     returncode: int = 0,
 ) -> dict[str, Any]:
-    """按 R3 判定一次构建；返回 gate 摘要、findings、建议与结论。"""
+    """判定一次构建；返回 gate 摘要、findings、建议与结论。
+
+    第 1 次要求 lint 100 分；第 2 次（唯一一次重试）不再要求 lint 分数，
+    只要 error 总数为 0 且 audit 通过即判 ok。
+    """
     threshold = threshold_for(attempt)
     validate_errors, validate_warnings = _gate_items(report, "validate")
     erc_errors, erc_warnings = _gate_items(report, "erc")
@@ -425,8 +553,8 @@ def evaluate(
     elif attempt >= MAX_ATTEMPTS:
         status = "needs_human"
         error = (
-            f"同一设计已构建 {attempt} 次仍未达标（score={score}，"
-            f"threshold={threshold}，errors={errors_total}）；按 R3 举手交人。"
+            f"同一设计已构建 {attempt} 次（仅允许重试 1 次）仍未通过"
+            f"（score={score}，threshold={threshold}，errors={errors_total}）；举手交人。"
         )
     else:
         status = "redraw"
@@ -509,8 +637,8 @@ def build(
             "status": "needs_human",
             "score": 0,
             "error": (
-                f"同一设计已有 {attempt - 1} 次构建记录，超过 R3 的 "
-                f"{MAX_ATTEMPTS} 次上限；举手交人。"
+                f"同一设计已有 {attempt - 1} 次构建记录，超过重试上限 "
+                f"{MAX_ATTEMPTS} 次（首次 + 重试 1 次）；举手交人。"
             ),
             "started_at": started_at,
             "finished_at": _now_iso(),
@@ -594,6 +722,13 @@ def build(
         status = "failed"
         LOGGER.error("节点5 %s：%s", status, error)
         return {"status": status, "error": error}
+
+    display_patch = apply_display_rules(attempt_dir, design)
+    if display_patch.get("patched"):
+        LOGGER.info(
+            "节点5 图面文字已应用：器件只显示值、隐藏网络名（%d 个 .esch2）",
+            display_patch["patched"],
+        )
 
     evaluation = evaluate(raw_report, attempt=attempt, returncode=run.returncode)
     eprj3_files = sorted(

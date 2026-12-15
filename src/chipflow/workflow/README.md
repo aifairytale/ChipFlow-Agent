@@ -69,7 +69,7 @@ flowchart LR
     N3 -->|"design.json<br/>（仅电路）"| N4["节点 4（未实现）<br/>原理图几何绘制"]
     N4 -->|"design.json<br/>（含 sch 几何）"| N5["节点 5<br/>build.js 构建门禁"]
     N5 -->|"build_report ok"| N6["节点 6<br/>截图 + 人审核"]
-    N5 -.->|"error / 低分<br/>最多 5 次"| N4
+    N5 -.->|"error / 第1次低分<br/>最多 2 次（重试1次）"| N4
     N6 -.->|"选型问题"| N3
     N6 -.->|"几何问题"| N4
     N6 -.->|"构建问题"| N5
@@ -223,7 +223,7 @@ work/
 └─ node5/<LCSC>/
    ├─ build_attempt_<n>.json    # 每次构建的汇总门禁报告（不覆盖旧报告）
    ├─ build_raw_attempt_<n>.json# build.js 的原始报告
-   ├─ build_exhausted.json      # 超过 5 次时的举手记录（可选）
+   ├─ build_exhausted.json      # 超过 2 次时的举手记录（可选）
    └─ attempt_<n>/
       ├─ design.json            # 本次构建用的设计快照
       └─ <name>.eprj3           # build.js 生成的工程
@@ -359,15 +359,18 @@ uv run chipflow-node3 --lcsc C42376977 --catalog-only  # 只生成 recipe 目录
 **流程**（`node5_build.build()`）：
 
 1. 校验节点 4 的 `design.json` 存在且含 `sch` 几何（没有几何不消耗构建次数）。
-2. `attempt = 已有 build_attempt_*.json 的最大编号 + 1`，上限 5 次。
+2. `attempt = 已有 build_attempt_*.json 的最大编号 + 1`，上限 2 次（首次 + 仅允许重试 1 次）。
 3. 新建 `attempt_<n>/`，把 `design.json` 快照复制进去。
 4. 跑 `build.js --design ... --dir attempt_<n> --schematic-only --force --report ...`。
 5. 从报告读取 validate / ERC / intent / lint（+ 客户端 schDrc / audit）。
-6. 按 R3 判定 `ok` / `redraw` / `needs_human`，写 `build_attempt_<n>.json`。
+6. 判定 `ok` / `redraw` / `needs_human`，写 `build_attempt_<n>.json`。
 
-**阈值**：第 1–3 次要求 lint 100 分；第 4–5 次降到 70 分；validate / ERC / intent /
-lint 的 error 始终必须为 0。失败只带 `findings` 与 `redraw_suggestions` 回节点 4，
-节点 5 不做半自动修复。第 5 次仍不达标 → `needs_human`。
+**阈值**：第 1 次要求 lint 100 分；第 2 次（唯一一次重试）不再要求 lint 分数，
+只要没有 error 且 audit 通过即通过；validate / ERC / intent / lint / audit / schDrc
+的 error 始终必须为 0。失败只带 `findings` 与 `redraw_suggestions` 回节点 4，
+节点 5 不做半自动修复。第 2 次仍有 error → `needs_human`。
+
+**图面文字**：构建后统一修补 `.esch2`：器件只显示器件值（无值不显示），隐藏网络名（导线 `NET` 保留网名用于电气连接）。
 
 **输出**：`work/node5/<LCSC>/{build_attempt_<n>.json, attempt_<n>/<name>.eprj3}`。
 

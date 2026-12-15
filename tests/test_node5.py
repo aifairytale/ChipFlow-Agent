@@ -195,30 +195,45 @@ class TestEvaluate:
         assert evaluation["threshold"] == 100
         assert evaluation["errors_total"] == 0
 
-    def test_lint_warning_blocks_first_three_attempts(self):
+    def test_only_one_retry_allowed(self):
+        assert n5.MAX_ATTEMPTS == 2
+        assert n5.threshold_for(1) == 100
+        assert n5.threshold_for(2) == 0
+
+    def test_lint_warning_blocks_first_attempt(self):
         evaluation = n5.evaluate(build_report(score=95, lint_warnings=1), attempt=1)
         assert evaluation["status"] == "redraw"
         assert evaluation["threshold"] == 100
         assert evaluation["gates"]["lint"]["ok"] is False
 
-    def test_lint_relaxes_to_70_from_fourth_attempt(self):
-        evaluation = n5.evaluate(build_report(score=95, lint_warnings=1), attempt=4)
-        assert evaluation["threshold"] == 70
+    def test_second_attempt_passes_without_lint_score(self):
+        evaluation = n5.evaluate(
+            build_report(score=60, lint_warnings=2), attempt=2
+        )
+        assert evaluation["threshold"] == 0
+        assert evaluation["gates"]["lint"]["min_score"] == 0
+        assert evaluation["gates"]["lint"]["ok"] is True
         assert evaluation["status"] == "ok"
 
-    def test_error_still_blocks_after_relaxation(self):
+    def test_error_still_blocks_second_attempt(self):
         evaluation = n5.evaluate(
-            build_report(score=90, erc_errors=1), attempt=4, returncode=1
+            build_report(score=90, erc_errors=1), attempt=2, returncode=1
         )
-        assert evaluation["status"] == "redraw"
+        assert evaluation["status"] == "needs_human"
         assert evaluation["errors_total"] == 1
         assert evaluation["findings"][0]["gate"] == "erc"
         assert evaluation["findings"][0]["fix"] == "wire it"
 
-    def test_fifth_failure_hands_to_human(self):
-        evaluation = n5.evaluate(build_report(score=60, lint_warnings=2), attempt=5)
+    def test_second_failure_hands_to_human(self):
+        evaluation = n5.evaluate(
+            build_report(score=60, lint_errors=2), attempt=2, returncode=1
+        )
         assert evaluation["status"] == "needs_human"
         assert "举手" in evaluation["error"]
+
+    def test_first_attempt_failure_requests_redraw(self):
+        evaluation = n5.evaluate(build_report(score=60, lint_warnings=2), attempt=1)
+        assert evaluation["status"] == "redraw"
 
     def test_audit_mismatch_is_not_ok(self):
         evaluation = n5.evaluate(build_report(audit_ok=False), attempt=1)
@@ -226,7 +241,7 @@ class TestEvaluate:
         assert any(item["gate"] == "audit" for item in evaluation["findings"])
 
     def test_client_sch_drc_error_blocks(self):
-        evaluation = n5.evaluate(build_report(sch_errors=1), attempt=4)
+        evaluation = n5.evaluate(build_report(sch_errors=1), attempt=1)
         assert evaluation["status"] == "redraw"
         assert evaluation["gates"]["schDrc"]["errors"] == 1
 
@@ -319,7 +334,7 @@ class TestBuild:
         out_dir = tmp_path / "node5"
         lcsc_dir = out_dir / LCSC
         lcsc_dir.mkdir(parents=True)
-        for attempt in range(1, 6):
+        for attempt in range(1, n5.MAX_ATTEMPTS + 1):
             (lcsc_dir / f"build_attempt_{attempt}.json").write_text(
                 "{}", encoding="utf-8"
             )
@@ -330,7 +345,7 @@ class TestBuild:
         assert result["status"] == "needs_human"
         assert (lcsc_dir / "build_exhausted.json").is_file()
 
-    def test_fifth_build_failure_hands_to_human(self, tmp_path):
+    def test_second_build_failure_hands_to_human(self, tmp_path):
         design = write_design(tmp_path)
         out_dir = tmp_path / "node5"
         result = n5.build(
@@ -339,10 +354,29 @@ class TestBuild:
                 "design_path": str(design),
                 "out_dir": str(out_dir),
             },
-            runner=FakeRunner(build_report(score=60, lint_warnings=2), returncode=1),
-            attempt_override=5,
+            runner=FakeRunner(build_report(score=60, erc_errors=1), returncode=1),
+            attempt_override=2,
         )
         assert result["status"] == "needs_human"
+
+    def test_second_build_passes_with_low_lint_score(self, tmp_path):
+        design = write_design(tmp_path)
+        out_dir = tmp_path / "node5"
+        result = n5.build(
+            {
+                "lcsc": LCSC,
+                "design_path": str(design),
+                "out_dir": str(out_dir),
+            },
+            runner=FakeRunner(build_report(score=60, lint_warnings=2)),
+            attempt_override=2,
+        )
+        assert result["status"] == "ok"
+        report = result["build_report"]
+        assert report["attempt"] == 2
+        assert report["max_attempts"] == 2
+        assert report["threshold"] == 0
+        assert report["errors_total"] == 0
 
     def test_design_validation_failure_is_redraw_and_consumes_attempt(self, tmp_path):
         design = write_design(tmp_path)
@@ -358,6 +392,110 @@ class TestBuild:
         assert report["findings"][0]["gate"] == "validate"
         assert report["redraw_suggestions"]
         assert (out_dir / LCSC / "build_attempt_1.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# 图面文字规则：器件只显示值（无值不显示），隐藏网络名
+# ---------------------------------------------------------------------------
+def _esch_line(head: dict, body: dict) -> str:
+    return (
+        json.dumps(head, ensure_ascii=False, separators=(",", ":"))
+        + "||"
+        + (json.dumps(body, ensure_ascii=False, separators=(",", ":")) if body else "")
+        + "|"
+    )
+
+
+def _read_esch(path: Path) -> list[tuple[dict, dict]]:
+    records: list[tuple[dict, dict]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "||" not in line:
+            continue
+        head_text, body_text = line.split("||", 1)
+        raw = body_text.rstrip("|")
+        records.append(
+            (json.loads(head_text), json.loads(raw) if raw.strip() else {})
+        )
+    return records
+
+
+def test_display_rules_show_part_value_and_hide_net_names(tmp_path):
+    project = tmp_path / "proj.eprj3"
+    sch = project / "sch" / "Schematic1" / "P1.esch2"
+    sch.parent.mkdir(parents=True)
+    records = [
+        ({"type": "COMPONENT", "ticket": 1, "id": "comp-r1"}, {}),
+        ({"type": "ATTR", "ticket": 2, "id": "a1"}, {
+            "key": "Designator", "value": "R1", "parentId": "comp-r1",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 3, "id": "a2"}, {
+            "key": "Name", "value": "0603WAF1003T5E", "parentId": "comp-r1",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 4, "id": "a3"}, {
+            "key": "Value", "value": None, "parentId": "comp-r1",
+        }),
+        ({"type": "COMPONENT", "ticket": 5, "id": "comp-r2"}, {}),
+        ({"type": "ATTR", "ticket": 6, "id": "a4"}, {
+            "key": "Designator", "value": "R2", "parentId": "comp-r2",
+            "valueVisible": True,
+        }),
+        ({"type": "ATTR", "ticket": 7, "id": "a5"}, {
+            "key": "Name", "value": "RC0603F1000T5E", "parentId": "comp-r2",
+            "valueVisible": True,
+        }),
+        ({"type": "COMPONENT", "ticket": 8, "id": "flag-vin"}, {}),
+        ({"type": "ATTR", "ticket": 9, "id": "a6"}, {
+            "key": "Name", "value": "VIN", "parentId": "flag-vin",
+            "valueVisible": True,
+        }),
+        ({"type": "WIRE", "ticket": 10, "id": "wire-sw"}, {}),
+        ({"type": "ATTR", "ticket": 11, "id": "a7"}, {
+            "key": "NET", "value": "SW", "parentId": "wire-sw",
+            "valueVisible": False, "color": None,
+        }),
+    ]
+    sch.write_text(
+        "\n".join(_esch_line(head, body) for head, body in records) + "\n",
+        encoding="utf-8",
+    )
+    design = {
+        "parts": [
+            {"id": "R1", "value": "100k"},
+            {"id": "R2"},
+        ]
+    }
+    result = n5.apply_display_rules(project, design)
+    assert result == {"files": 1, "patched": 1}
+
+    by_id = {
+        (body.get("key"), body.get("parentId")): body
+        for _head, body in _read_esch(sch)
+        if _head.get("type") == "ATTR"
+    }
+    r1_name = by_id[("Name", "comp-r1")]
+    assert r1_name["value"] == "100k"
+    assert r1_name["valueVisible"] is True
+    assert r1_name["keyVisible"] is False
+    r2_name = by_id[("Name", "comp-r2")]
+    assert r2_name["value"] == ""
+    assert r2_name["valueVisible"] is False
+    flag_name = by_id[("Name", "flag-vin")]
+    assert flag_name["value"] == ""
+    assert flag_name["valueVisible"] is False
+    assert by_id[("Value", "comp-r1")]["valueVisible"] is False
+    net = by_id[("NET", "wire-sw")]
+    assert net["value"] == "SW"
+    assert net["valueVisible"] is False
+    assert net["color"] == "#FFFFFF"
+
+
+def test_display_rules_noop_without_schematic_files(tmp_path):
+    assert n5.apply_display_rules(tmp_path, {"parts": []}) == {
+        "files": 0,
+        "patched": 0,
+    }
 
 
 # ---------------------------------------------------------------------------

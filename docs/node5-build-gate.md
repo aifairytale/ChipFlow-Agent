@@ -47,7 +47,7 @@
 node5_build.build(state):
   1. 解析 LCSC、design.json 路径、输出目录
   2. 校验 design.json 存在且含 sch
-  3. attempt = 已有 build_attempt_*.json 的最大编号 + 1（最多 5 次）
+  3. attempt = 已有 build_attempt_*.json 的最大编号 + 1（最多 2 次：首次 + 重试 1 次）
   4. 新建 attempt_<n>/，把 design.json 快照复制进去
   5. 跑 build.js：
        node scripts/build.js --design attempt_<n>/design.json \
@@ -89,11 +89,12 @@ score = max(0, 100 − Σ 每条 finding 的 weight)
 
 | 尝试 | lint 阈值 | validate / ERC / intent / lint 的 error |
 | --- | --- | --- |
-| 第 1–3 次 | 100 | 必须 0 |
-| 第 4–5 次 | 70 | 仍必须 0 |
+| 第 1 次 | 100 | 必须 0 |
+| 第 2 次（唯一一次重试） | 不要求（0） | 仍必须 0 |
 
-第 5 次仍不达标 → `status=needs_human`，举手交人。节点 5 不做任何半自动修复，
-也不自己改设计；重画统一回节点 4。
+只允许重试一次：第 1 次失败带 findings 回节点 4 重画；第 2 次不论 lint 分数
+多少，只要没有 error 且 audit 通过即 `ok`；第 2 次仍有 error → `status=needs_human`，
+举手交人。节点 5 不做任何半自动修复，也不自己改设计；重画统一回节点 4。
 
 ---
 
@@ -109,14 +110,14 @@ attempt_1/
   design.json               # 本次构建使用的设计快照
   <name>.eprj3              # build.js 生成的工程（可编辑）
   sch/ pcb/ ...             # build.js 自己管理
-build_exhausted.json        # 超过 5 次时的举手记录（可选）
+build_exhausted.json        # 超过 2 次时的举手记录（可选）
 ```
 
 `build_attempt_<n>.json` 的关键字段：
 
 | 字段 | 内容 |
 | --- | --- |
-| `attempt` / `max_attempts` | 第几次 / 上限 5 |
+| `attempt` / `max_attempts` | 第几次 / 上限 2（首次 + 重试 1 次） |
 | `status` | `ok` / `redraw` / `needs_human` |
 | `score` / `threshold` | lint 分数与本次阈值 |
 | `gates` | 四组门禁的 errors / warnings / score / ok |
@@ -128,6 +129,10 @@ build_exhausted.json        # 超过 5 次时的举手记录（可选）
 | `raw_build_report` | 原始报告全文（便于审计） |
 | `build.returncode` / `stdout_tail` / `stderr_tail` | 命令结果 |
 
+**图面文字**：构建完成后节点 5 统一修补 `.esch2` 属性——器件 `Name` 改为器件 `value`
+（没有值则隐藏），隐藏 `Value` 重复文本；电源符号/端口名称隐藏；导线的 `NET`
+属性保留网名（电气连接不变），用白色与隐藏可见性使网络名不在图面显示。
+
 **R4 留档**：每次构建都新建 `attempt_<n>/` 与 `build_attempt_<n>.json`，不用旧报告
 或旧截图冒充本次证据。`--force` 只清理 `attempt_<n>/` 里 skill 自有的 `sch/`、`pcb/`、
 `panel/`、`.tmp/`，不会碰 `design.json`。
@@ -138,15 +143,15 @@ build_exhausted.json        # 超过 5 次时的举手记录（可选）
 
 | 情况 | status | 处理 |
 | --- | --- | --- |
-| 四组门禁全过且分数 ≥ 阈值 | `ok` | 进入节点 6 |
-| 有 error / 分数不足，attempt < 5 | `redraw` | 带 `findings` / `redraw_suggestions` 回节点 4 |
-| 第 5 次仍不过 | `needs_human` | 举手交人，附构建报告 |
-| 已有 5 次构建记录 | `needs_human` | 写 `build_exhausted.json`，不再构建 |
+| 四组门禁全过且分数 ≥ 阈值（第 2 次只要求无 error） | `ok` | 进入节点 6 |
+| 有 error / 第 1 次分数不足，attempt < 2 | `redraw` | 带 `findings` / `redraw_suggestions` 回节点 4 |
+| 第 2 次仍有 error | `needs_human` | 举手交人，附构建报告 |
+| 已有 2 次构建记录 | `needs_human` | 写 `build_exhausted.json`，不再构建 |
 | design 缺失 / 没有 `sch` | `failed` | 先跑节点 4；不消耗次数 |
 | `build.js` / node / skill 缺失、超时（>600 s） | `failed` | 环境问题，修好后重跑 |
 
-`build.js` 退出码 2（`validateDesign` 失败）会在第 1–4 次归为 `redraw`（设计结构
-本身需要节点 4 修正），第 5 次归为 `needs_human`，并写一份最小报告消耗本次尝试，
+`build.js` 退出码 2（`validateDesign` 失败）会在第 1 次归为 `redraw`（设计结构
+本身需要节点 4 修正），第 2 次归为 `needs_human`，并写一份最小报告消耗本次尝试，
 避免原地循环。其他无法执行的情况才是 `failed`。
 
 ---
@@ -186,9 +191,9 @@ uv run pytest tests/test_node5.py -q
 
 覆盖：
 
-- 阈值：前三次 100 分，第四次起 70 分；error 始终拦截；
+- 阈值：第 1 次 100 分；第 2 次不再要求 lint 分数，只要求没有 error；error 始终拦截；
 - findings / 重画建议提取；
-- 尝试次数自动递增、超过 5 次的举手、第五次失败举手；
+- 尝试次数自动递增、超过 2 次的举手、第二次仍有 error 时举手；
 - `design.json` 缺失 / 没有 `sch` 时不消耗次数；
 - 一个真实 `build.js` 集成用例：用最小原理图（J1/R1/D1）构建，断言 `ok`、
   score=100、`.eprj3` 存在。
