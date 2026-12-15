@@ -343,6 +343,12 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         "竖直放置",
         "网络标签",
         "VIN/VOUT/GND",
+        "隐藏所有网络名",
+        "只显示器件值",
+        "不显示器件名称/型号",
+        "100kΩ",
+        "0603WAF1003T5E",
+        "没有值时该文字不显示",
         "一致长度",
         "旋转器件",
         "10 的整数倍",
@@ -372,6 +378,8 @@ def test_prompts_are_concise_and_keep_output_contract() -> None:
         assert placeholder in n4.NODE4_USER_TEMPLATE
     assert "eprj3 评分标准" in n4.NODE4_USER_TEMPLATE
     assert "主器件" in n4.NODE4_USER_TEMPLATE
+    assert "只显示器件值、不显示器件名称/型号" in n4.NODE4_USER_TEMPLATE
+    assert "隐藏网络名" in n4.NODE4_USER_TEMPLATE
     # 提示词保持精简：系统提示词不超过 24 行。
     assert len(prompt.strip().splitlines()) <= 24
 

@@ -128,8 +128,9 @@ NODE4_SYSTEM_PROMPT = """\
 1. 主器件放在所在 block 大致中间位置，每个 block 一个 frame 并包住该 block 的全部器件。
 2. 先从主器件引脚向外拉长线：左侧引脚向左、右侧引脚向右。先找电源输入引脚拉线，沿线摆放电源输入回路器件及去耦电容（去耦电容竖直放置在电源输入主线下方）；输出、反馈、使能回路同理，先从主器件拉出长线再沿线摆放对应分立器件。
 3. 走线遇其他器件或走线遮挡时，先向上或向下折弯，越过遮挡后再向左或向右拉出（引脚在左侧向左、在右侧向右）；能直连就不折弯，尽量少折弯。
-4. 除电源网络（VIN/VOUT/GND，以 design.json 的 powers 为准）用电源 flag 外禁止使用网络标签，其余网络全部用导线连到一起；wire.label 一律 false。
+4. 除电源网络（VIN/VOUT/GND，以 design.json 的 powers 为准）用电源 flag 外禁止使用网络标签，其余网络全部用导线连到一起；隐藏所有网络名，wire.label 一律 false。
 5. 若器件引脚两端引线无法达到一致长度，先尝试旋转器件（0/90/180/270），使两端引线等长。
+6. 图面文字：器件只显示器件值（design.json 中该 part 的 value，例如 100kΩ），不显示器件名称/型号（例如不显示 0603WAF1003T5E）；器件没有值时该文字不显示。
 
 只读工作目录中的 design.json、datasheet.json、geometry_base.json（bbox 与引脚局部坐标 pins[].at，10 mil，Y 向上）与 pages/ 参考图；不要修改这些输入文件，只能写 .selfcheck/ 下的临时文件。
 走线前按 place/angle 换算 sheetAt：0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)；wires/flags 端点必须用换算后的整数；每条 wire 正交且非零，不穿器件、不经过其他网络引脚。
@@ -163,6 +164,7 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 自检工具: {lint_tool_path}（写候选 JSON 到 .selfcheck/plan.json 后运行 node lint.js .selfcheck/plan.json）。
 请先读门禁规则（开卷）、用 web_search/web_fetch 搜索人类画法并用 read_image 读参考图，再输出完整 schematic plan JSON（place + frames + wires + flags + ports + notes）：
 按系统提示词分类并居中主器件、从引脚向外拉线后沿线摆分立件，遇遮挡先上下折弯再左右；除电源外不用网络标签；两端引线不等先旋转器件。
+图面只显示器件值、不显示器件名称/型号（没有值则不显示该文字）；隐藏网络名，wire.label 一律 false。
 每个 part 都要出现；每个非 NC 引脚端点必须等于按 place/angle 换算的 sheetAt；place 的 x/y 必须为 10 的整数倍；wire.label=false。
 """
 
@@ -1156,7 +1158,7 @@ def merge_placement(
 
 
 def _apply_label_rule(wires: list[Any]) -> list[Any]:
-    """删掉网络标签：最终原理图不显示任何 wire 上的 NET 标签。
+    """隐藏网络名：最终原理图不显示任何 wire 上的 NET 标签。
 
     三区先各自用“临时网络标签”规划，最后删标签、用长线连成一块；因此合并时
     统一把 wires[].label 置为 false（NET 名称仍保留在 wire 数据里，供网表使用）。
