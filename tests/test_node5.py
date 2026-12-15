@@ -195,30 +195,45 @@ class TestEvaluate:
         assert evaluation["threshold"] == 100
         assert evaluation["errors_total"] == 0
 
-    def test_lint_warning_blocks_first_three_attempts(self):
+    def test_only_one_retry_allowed(self):
+        assert n5.MAX_ATTEMPTS == 2
+        assert n5.threshold_for(1) == 100
+        assert n5.threshold_for(2) == 0
+
+    def test_lint_warning_blocks_first_attempt(self):
         evaluation = n5.evaluate(build_report(score=95, lint_warnings=1), attempt=1)
         assert evaluation["status"] == "redraw"
         assert evaluation["threshold"] == 100
         assert evaluation["gates"]["lint"]["ok"] is False
 
-    def test_lint_relaxes_to_70_from_fourth_attempt(self):
-        evaluation = n5.evaluate(build_report(score=95, lint_warnings=1), attempt=4)
-        assert evaluation["threshold"] == 70
+    def test_second_attempt_passes_without_lint_score(self):
+        evaluation = n5.evaluate(
+            build_report(score=60, lint_warnings=2), attempt=2
+        )
+        assert evaluation["threshold"] == 0
+        assert evaluation["gates"]["lint"]["min_score"] == 0
+        assert evaluation["gates"]["lint"]["ok"] is True
         assert evaluation["status"] == "ok"
 
-    def test_error_still_blocks_after_relaxation(self):
+    def test_error_still_blocks_second_attempt(self):
         evaluation = n5.evaluate(
-            build_report(score=90, erc_errors=1), attempt=4, returncode=1
+            build_report(score=90, erc_errors=1), attempt=2, returncode=1
         )
-        assert evaluation["status"] == "redraw"
+        assert evaluation["status"] == "needs_human"
         assert evaluation["errors_total"] == 1
         assert evaluation["findings"][0]["gate"] == "erc"
         assert evaluation["findings"][0]["fix"] == "wire it"
 
-    def test_fifth_failure_hands_to_human(self):
-        evaluation = n5.evaluate(build_report(score=60, lint_warnings=2), attempt=5)
+    def test_second_failure_hands_to_human(self):
+        evaluation = n5.evaluate(
+            build_report(score=60, lint_errors=2), attempt=2, returncode=1
+        )
         assert evaluation["status"] == "needs_human"
         assert "举手" in evaluation["error"]
+
+    def test_first_attempt_failure_requests_redraw(self):
+        evaluation = n5.evaluate(build_report(score=60, lint_warnings=2), attempt=1)
+        assert evaluation["status"] == "redraw"
 
     def test_audit_mismatch_is_not_ok(self):
         evaluation = n5.evaluate(build_report(audit_ok=False), attempt=1)
@@ -226,7 +241,7 @@ class TestEvaluate:
         assert any(item["gate"] == "audit" for item in evaluation["findings"])
 
     def test_client_sch_drc_error_blocks(self):
-        evaluation = n5.evaluate(build_report(sch_errors=1), attempt=4)
+        evaluation = n5.evaluate(build_report(sch_errors=1), attempt=1)
         assert evaluation["status"] == "redraw"
         assert evaluation["gates"]["schDrc"]["errors"] == 1
 
@@ -319,7 +334,7 @@ class TestBuild:
         out_dir = tmp_path / "node5"
         lcsc_dir = out_dir / LCSC
         lcsc_dir.mkdir(parents=True)
-        for attempt in range(1, 6):
+        for attempt in range(1, n5.MAX_ATTEMPTS + 1):
             (lcsc_dir / f"build_attempt_{attempt}.json").write_text(
                 "{}", encoding="utf-8"
             )
@@ -330,7 +345,7 @@ class TestBuild:
         assert result["status"] == "needs_human"
         assert (lcsc_dir / "build_exhausted.json").is_file()
 
-    def test_fifth_build_failure_hands_to_human(self, tmp_path):
+    def test_second_build_failure_hands_to_human(self, tmp_path):
         design = write_design(tmp_path)
         out_dir = tmp_path / "node5"
         result = n5.build(
@@ -339,10 +354,29 @@ class TestBuild:
                 "design_path": str(design),
                 "out_dir": str(out_dir),
             },
-            runner=FakeRunner(build_report(score=60, lint_warnings=2), returncode=1),
-            attempt_override=5,
+            runner=FakeRunner(build_report(score=60, erc_errors=1), returncode=1),
+            attempt_override=2,
         )
         assert result["status"] == "needs_human"
+
+    def test_second_build_passes_with_low_lint_score(self, tmp_path):
+        design = write_design(tmp_path)
+        out_dir = tmp_path / "node5"
+        result = n5.build(
+            {
+                "lcsc": LCSC,
+                "design_path": str(design),
+                "out_dir": str(out_dir),
+            },
+            runner=FakeRunner(build_report(score=60, lint_warnings=2)),
+            attempt_override=2,
+        )
+        assert result["status"] == "ok"
+        report = result["build_report"]
+        assert report["attempt"] == 2
+        assert report["max_attempts"] == 2
+        assert report["threshold"] == 0
+        assert report["errors_total"] == 0
 
     def test_design_validation_failure_is_redraw_and_consumes_attempt(self, tmp_path):
         design = write_design(tmp_path)

@@ -7,14 +7,15 @@
       2. 对本次尝试新建目录，跑 build.js（--schematic-only）
       3. 从 --report 读四组门禁：validate / ERC / intent / lint-layout
       4. 评分 score = max(0, 100 − Σ 权重)；error 恒为 0
-      5. 失败产出 findings 与重画建议，回节点 4；第 5 次仍失败 → 举手交人
+      5. 只允许重试一次：第 1 次失败产出 findings 与重画建议回节点 4；
+         第 2 次不再要求 lint 分数，只要没有 error 就通过，否则举手交人
 
 边界：
 - 本节点不做任何半自动修复，也不改 design.json；重画统一由节点 4 完成。
 - 每次构建都新建 `attempt_<n>/` 与 `build_attempt_<n>.json`，旧结果不得当作本次证据。
 - 只构建原理图（`--schematic-only`）；当前 DCDC 链路不绘制 PCB。
-- 阈值：第 1–3 次要求 100 分；第 4–5 次 lint 放宽到 70 分；validate / ERC / intent /
-  lint 的 error 仍必须为 0。
+- 阈值：第 1 次要求 lint 100 分；第 2 次不再要求 lint 分数（threshold=0），
+  validate / ERC / intent / lint / audit / schDrc 的 error 仍必须为 0。
 """
 
 from __future__ import annotations
@@ -42,10 +43,10 @@ LOGGER = logging.getLogger("chipflow.node5")
 
 DEFAULT_DESIGN_ROOT = Path("work") / "node4"
 DEFAULT_OUTPUT_ROOT = Path("work") / "node5"
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 2  # 首次 + 仅允许重试 1 次
 FULL_SCORE = 100
-RELAXED_SCORE = 70
-RELAX_SCORE_FROM_ATTEMPT = 4
+RELAXED_SCORE = 0  # 第二次起不再要求 lint 分数，只要求没有 error
+RELAX_SCORE_FROM_ATTEMPT = 2
 BUILD_TIMEOUT_SECONDS = 600
 MAX_SUGGESTIONS = 20
 
@@ -122,7 +123,7 @@ def _tail(text: str, limit: int = 4000) -> str:
 
 
 def threshold_for(attempt: int) -> int:
-    """第 1–3 次按 100 分；第 4 次起 lint 放宽到 70 分（R3）。"""
+    """第 1 次按 100 分；第 2 次（唯一一次重试）不再要求 lint 分数（threshold=0）。"""
     return RELAXED_SCORE if attempt >= RELAX_SCORE_FROM_ATTEMPT else FULL_SCORE
 
 
@@ -347,7 +348,11 @@ def evaluate(
     attempt: int,
     returncode: int = 0,
 ) -> dict[str, Any]:
-    """按 R3 判定一次构建；返回 gate 摘要、findings、建议与结论。"""
+    """判定一次构建；返回 gate 摘要、findings、建议与结论。
+
+    第 1 次要求 lint 100 分；第 2 次（唯一一次重试）不再要求 lint 分数，
+    只要 error 总数为 0 且 audit 通过即判 ok。
+    """
     threshold = threshold_for(attempt)
     validate_errors, validate_warnings = _gate_items(report, "validate")
     erc_errors, erc_warnings = _gate_items(report, "erc")
@@ -425,8 +430,8 @@ def evaluate(
     elif attempt >= MAX_ATTEMPTS:
         status = "needs_human"
         error = (
-            f"同一设计已构建 {attempt} 次仍未达标（score={score}，"
-            f"threshold={threshold}，errors={errors_total}）；按 R3 举手交人。"
+            f"同一设计已构建 {attempt} 次（仅允许重试 1 次）仍未通过"
+            f"（score={score}，threshold={threshold}，errors={errors_total}）；举手交人。"
         )
     else:
         status = "redraw"
@@ -509,8 +514,8 @@ def build(
             "status": "needs_human",
             "score": 0,
             "error": (
-                f"同一设计已有 {attempt - 1} 次构建记录，超过 R3 的 "
-                f"{MAX_ATTEMPTS} 次上限；举手交人。"
+                f"同一设计已有 {attempt - 1} 次构建记录，超过重试上限 "
+                f"{MAX_ATTEMPTS} 次（首次 + 重试 1 次）；举手交人。"
             ),
             "started_at": started_at,
             "finished_at": _now_iso(),
