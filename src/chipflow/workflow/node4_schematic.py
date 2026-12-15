@@ -187,6 +187,34 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 节点 4 绘图阶段不跑 build.js / lint 自检，也没有截图自检；构建与截图由节点 5 完成后把截图和不合格项返回，再做唯一一次视觉自检与局部修补。
 """
 
+# Codex Agent 绘图提示词：保持简短，只说明 design.json 的编辑方法与硬约束，
+# 不注入 DSH 的分步算法/评分表，让 Codex 自主完成布局与布线。
+CODEX_SYSTEM_PROMPT = """\
+你是一位资深电路原理图布局布线工程师。
+直接读取并编辑工作目录下的 design.json，为该电路补全 sch 原理图几何，自主完成布局与布线。
+只允许新增或修改 design.json 的 sch 字段（place/frames/wires/flags/ports/notes）；
+不得改 parts、blocks、powers 等电路定义，不得写 pcb/board。
+完成后自行校验几何与网表，并用简短文字说明结果。
+"""
+
+CODEX_USER_TEMPLATE = """\
+工作目录: {work_dir}
+原理图页为单页 A4（坐标约 0..1170 × 0..825，10 mil，Y 向上），全部器件与 frame 必须落在页内。
+请读取 design.json（电路）、geometry_base.json（器件 bbox 与引脚局部坐标 pins[].at，10 mil，Y 向上）、datasheet.json、requirement.json 与 pages/（手册图，可能为空）。
+
+在 design.json 中补全 "sch" 对象（字段名与格式必须一致），不要写 pcb/board 或其他字段：
+- place: {partId: [x, y, angle]}，每个器件都要有；x/y 为 10 的整数倍，angle 为 0/90/180/270；
+- frames: {"1": [x1, y1, x2, y2], ...}，每个 block 一个框，包住该 block 全部器件；
+- wires: [{"net": 网络名, "points": [[x, y], ...], "label": false}, ...]，每段正交且非零，网络来自 design.json；
+- flags: [{"net": 电源网络, "at": [x, y], "kind": "up"|"down"}, ...]，只用于 design.json 的 powers，放在导线端点且不压在器件上；ports: []；notes: ["..."]。
+引脚图纸坐标 sheetAt = place 的 x,y + 按 angle 旋转后的 pins[].at：
+0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)。
+每个非 NC 引脚都必须落在同网络 wires 的端点上；2 个及以上引脚的网络必须有导线；导线不得穿过其他网络的引脚或器件体；wire.label 一律 false。
+布局布线要求：主 IC 居中，器件不重叠并在 frame 内，图面清晰；两脚器件两端沿轴向的整条引线总长尽量相等（一端直接接 IC 引脚可不算）；除 powers 的电源网络可用 flag 外其余网络用导线连接；网络名显示由节点 5 统一隐藏。
+可在 .selfcheck/ 写临时脚本自检，也可参考 pages/ 或联网搜索；无需构建工程或截图（节点 5 负责）。
+最终以磁盘上的 design.json 为准，完成后确认 JSON 合法且所有引脚均已连接。
+"""
+
 VISUAL_REPAIR_SYSTEM_PROMPT = """\
 你是芯流 ChipFlow 的原理图视觉审查与局部修补工程师。节点 5 已完成 build.js 并返回渲染截图与不合格项；本次是节点 4 唯一一次视觉自检。
 先看构建截图（用 read_image 读取用户给出的图片），结合不合格项、当前几何与开卷评分标准（L001–L011）判断问题；没有清晰问题时 verdict=pass、不要乱改。
@@ -1199,6 +1227,67 @@ def build_draw_prompt(
 # ---------------------------------------------------------------------------
 # 节点主体
 # ---------------------------------------------------------------------------
+def build_codex_draw_prompt(
+    *,
+    design_path: Path,
+    datasheet_path: Path,
+    requirement_path: Path,
+    geometry_path: Path,
+    pages_path: str | Path = "",
+) -> str:
+    """渲染 Codex 的简短绘图提示词：只给编辑方法与约束，不列器件/评分表。"""
+    return CODEX_USER_TEMPLATE.replace(
+        "{work_dir}", str(Path(design_path).resolve().parent)
+    )
+
+
+def _extract_codex_candidate(
+    edited: Any, original_design: dict[str, Any]
+) -> dict[str, Any]:
+    """从 Codex 直接编辑后的 design.json 里取出 sch，并校验电路定义未变。"""
+    if not isinstance(edited, dict):
+        raise PlanError("Codex 编辑后的 design.json 不是 JSON 对象。")
+    forbidden = [key for key in ("pcb", "board") if key in edited]
+    if forbidden:
+        raise PlanError(
+            "Codex 只能写 sch 几何；design.json 出现禁止字段：" + ", ".join(forbidden) + "。"
+        )
+    circuit = {key: value for key, value in edited.items() if key != "sch"}
+    if circuit != original_design:
+        keys = sorted(
+            set(circuit) ^ set(original_design)
+            | {
+                key
+                for key in set(circuit) & set(original_design)
+                if circuit[key] != original_design[key]
+            }
+        )
+        raise PlanError(
+            "Codex 修改了电路定义（" + ", ".join(keys or ["design"]) + "）；"
+            "只能修改 design.json 的 sch 几何。"
+        )
+    sch = edited.get("sch")
+    if not isinstance(sch, dict):
+        raise PlanError(
+            "design.json 缺少 sch 对象：需补全 place/frames/wires/flags/ports/notes。"
+        )
+    unknown = sorted(
+        set(sch) - {"place", "frames", "wires", "flags", "ports", "notes"}
+    )
+    if unknown:
+        raise PlanError(
+            "design.sch 只能包含 place/frames/wires/flags/ports/notes；多余字段："
+            + ", ".join(unknown)
+        )
+    if "wires" not in sch:
+        raise PlanError("design.sch 缺少 wires：布局与布线需一次写全。")
+    return {
+        key: copy.deepcopy(sch[key])
+        for key in ("place", "frames", "wires", "flags", "ports", "notes")
+        if key in sch
+    }
+
+
 def _node4_settings(profile: str = "node4"):
     """节点 4 的 DSH 配置：默认模型 flash、思考强度 high；环境变量可覆盖。"""
     from chipflow.agent.dsh import load_settings
@@ -1219,7 +1308,23 @@ def _node4_settings(profile: str = "node4"):
     return settings
 
 
-def _default_runner() -> Runner:
+def _default_runner(agent: str = "dsh") -> Runner:
+    if agent == "codex":
+        from chipflow.agent.codex import load_settings, run_agent_turn
+
+        codex_settings = load_settings()
+
+        def codex_runner(system_prompt: str, user_prompt: str, work_dir: Path) -> str:
+            return run_agent_turn(
+                system_prompt,
+                user_prompt,
+                work_dir,
+                settings=codex_settings,
+                result_path=Path(work_dir) / "codex_turn.json",
+            )
+
+        return codex_runner
+
     from chipflow.agent.dsh import run_agent_turn
 
     settings = _node4_settings("node4")
@@ -2056,6 +2161,7 @@ def draw(
     geometry_fn: Callable[[Path, Path], dict[str, Any]] | None = None,
     base: Path | None = None,
     agent_timeout: float | None = None,
+    agent: str = "dsh",
 ) -> dict[str, Any]:
     """执行一次节点 4 绘图，返回 state 增量（不抛已知业务错误）。
 
@@ -2063,7 +2169,13 @@ def draw(
     写 design.json。节点 4 不做 build.js --plan / lint.js 自检 / 构建截图 / 视觉自检；
     build.js、截图与门禁由节点 5 完成，节点 4 只在节点 5 返回截图与不合格项后
     通过 `review_and_patch()` 做唯一一次视觉自检并局部修补（不重画）。
+
+    agent="dsh" 沿用原流程（agent 返回 plan JSON）；agent="codex" 用简短提示词，
+    Codex 直接编辑工作目录里的 design.json 补全 sch，Python 再读取并校验/合并。
     """
+    agent = (agent or "dsh").strip().lower()
+    if agent not in {"dsh", "codex"}:
+        return {"status": "failed", "error": f"未知 agent：{agent}（可选 dsh / codex）。"}
     started_at = _now_iso()
     started = time.monotonic()
     agent_timeout_seconds = (
@@ -2108,13 +2220,14 @@ def draw(
         except OSError:
             pages_path = str(pages_source.resolve())
 
-    active_runner = runner or _default_runner()
+    active_runner = runner or _default_runner(agent)
     active_geometry = geometry_fn or (
         lambda path, project: run_geometry(path, project, base=base)
     )
 
     report: dict[str, Any] = {
         "lcsc": lcsc,
+        "agent_backend": agent,
         "requirement": inputs["requirement"],
         "design_source_path": str(inputs["design_path"]),
         "design_path": "",
@@ -2201,17 +2314,28 @@ def draw(
     _write_json(geometry_base_path, geometry_base)
     report["geometry_base_path"] = str(geometry_base_path)
 
-    lint_rules = _load_lint_rules_text(base)
-    base_prompt = build_draw_prompt(
-        design_path=local_design_path,
-        datasheet_path=local_datasheet_path,
-        requirement_path=local_requirement_path,
-        geometry_path=geometry_base_path,
-        design=design,
-        geometry_base=geometry_base,
-        lint_rules=lint_rules,
-        pages_path=pages_path,
-    )
+    if agent == "codex":
+        system_prompt = CODEX_SYSTEM_PROMPT
+        base_prompt = build_codex_draw_prompt(
+            design_path=local_design_path,
+            datasheet_path=local_datasheet_path,
+            requirement_path=local_requirement_path,
+            geometry_path=geometry_base_path,
+            pages_path=pages_path,
+        )
+    else:
+        lint_rules = _load_lint_rules_text(base)
+        system_prompt = NODE4_SYSTEM_PROMPT
+        base_prompt = build_draw_prompt(
+            design_path=local_design_path,
+            datasheet_path=local_datasheet_path,
+            requirement_path=local_requirement_path,
+            geometry_path=geometry_base_path,
+            design=design,
+            geometry_base=geometry_base,
+            lint_rules=lint_rules,
+            pages_path=pages_path,
+        )
 
     # 单次调用：布局与走线一次输出，不再重试；结构不合法就保留草稿并举手，
     # 质量收敛（build.js 门禁 / 截图视觉自检）交给节点 5 → 节点 4 局部修补。
@@ -2221,7 +2345,7 @@ def draw(
     try:
         model_output = _run_agent_call(
             active_runner,
-            NODE4_SYSTEM_PROMPT,
+            system_prompt,
             base_prompt,
             out_dir,
             agent_timeout_seconds,
@@ -2230,6 +2354,11 @@ def draw(
         timings["draw_agent_seconds"] = round(
             timings["draw_agent_seconds"] + time.monotonic() - t0, 2
         )
+        if agent == "codex":
+            try:
+                _write_json(local_design_path, design)
+            except OSError:
+                pass
         if isinstance(exc, Node4Timeout) or _is_timeout_error(exc):
             report["timed_out"] = True
             errors = [
@@ -2243,28 +2372,49 @@ def draw(
         timings["draw_agent_seconds"] + time.monotonic() - t0, 2
     )
 
-    try:
-        candidate = parse_agent_json(model_output)
-    except PlanError as exc:
-        LOGGER.warning("节点4 输出无法解析：%s", exc)
-        return fail("failed", [str(exc)])
+    if agent == "codex":
+        try:
+            edited_design = _read_json(local_design_path)
+        except InputError as exc:
+            try:
+                _write_json(local_design_path, design)
+            except OSError:
+                pass
+            return fail("failed", [f"Codex 编辑后的 design.json 无法读取：{exc}"])
+        try:
+            _write_json(out_dir / "design.codex.json", edited_design)
+        except OSError:
+            pass
+        # 失败时 design.json 保持节点 3 的纯电路输入，草稿另存 design.codex.json。
+        _write_json(local_design_path, design)
+        try:
+            candidate = _extract_codex_candidate(edited_design, design)
+        except PlanError as exc:
+            LOGGER.warning("节点4 Codex 编辑结果不合法：%s", exc)
+            return fail("failed", [str(exc)])
+    else:
+        try:
+            candidate = parse_agent_json(model_output)
+        except PlanError as exc:
+            LOGGER.warning("节点4 输出无法解析：%s", exc)
+            return fail("failed", [str(exc)])
 
-    contract_errors: list[str] = []
-    unknown = sorted(
-        set(candidate) - {"place", "frames", "wires", "flags", "ports", "notes"}
-    )
-    if unknown:
-        contract_errors.append(
-            "只能输出 place/frames/wires/flags/ports/notes；多余字段："
-            + ", ".join(unknown)
+        contract_errors: list[str] = []
+        unknown = sorted(
+            set(candidate) - {"place", "frames", "wires", "flags", "ports", "notes"}
         )
-    if "wires" not in candidate:
-        contract_errors.append(
-            "缺少 wires：布局与走线必须在同一次输出里给出完整的 wires。"
-        )
-    if contract_errors:
-        LOGGER.warning("节点4 输出不符合输出契约：%s", "; ".join(contract_errors))
-        return fail("failed", contract_errors)
+        if unknown:
+            contract_errors.append(
+                "只能输出 place/frames/wires/flags/ports/notes；多余字段："
+                + ", ".join(unknown)
+            )
+        if "wires" not in candidate:
+            contract_errors.append(
+                "缺少 wires：布局与走线必须在同一次输出里给出完整的 wires。"
+            )
+        if contract_errors:
+            LOGGER.warning("节点4 输出不符合输出契约：%s", "; ".join(contract_errors))
+            return fail("failed", contract_errors)
 
     candidate_place = _extract_place_plan(candidate)
     place_errors = validate_place_plan(candidate_place, design, geometry_base)
@@ -2371,6 +2521,7 @@ def build_graph(
     runner: Runner | None = None,
     vision_runner: Runner | None = None,
     geometry_fn: Callable[[Path, Path], dict[str, Any]] | None = None,
+    agent: str = "dsh",
 ):
     """构建节点 4 的 LangGraph 子图。
 
@@ -2385,7 +2536,7 @@ def build_graph(
                 runner=vision_runner,
                 geometry_fn=geometry_fn,
             )
-        return draw(state, runner=runner, geometry_fn=geometry_fn)
+        return draw(state, runner=runner, geometry_fn=geometry_fn, agent=agent)
 
     builder = StateGraph(Node4State)
     builder.add_node("draw", node)
@@ -2421,10 +2572,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out-dir", default="", help="节点 4 输出目录（默认 work/node4/<LCSC>）"
     )
+    default_agent = (os.environ.get("CHIPFLOW_AGENT") or "dsh").strip().lower()
+    if default_agent not in {"dsh", "codex"}:
+        default_agent = "dsh"
+    parser.add_argument(
+        "--agent",
+        choices=("dsh", "codex"),
+        default=default_agent,
+        help=(
+            "节点 4 绘图 agent：dsh（默认）或 codex（本地 openai_codex SDK + "
+            "7890 代理，gpt-6.3-astra / medium，直接编辑 design.json）"
+        ),
+    )
     parser.add_argument(
         "--model",
         default="",
-        help="覆盖 DSH 模型（默认 deepseek-flash，可用 CHIPFLOW_MODEL 覆盖）",
+        help=(
+            "覆盖所选 agent 的模型（dsh 默认 deepseek-flash，可用 CHIPFLOW_MODEL 覆盖；"
+            "codex 默认 gpt-6.3-astra，可用 CHIPFLOW_CODEX_MODEL 覆盖）"
+        ),
     )
     parser.add_argument("--profile", default="", help="覆盖 dsh profile（默认 node4）")
     parser.add_argument(
@@ -2528,52 +2694,116 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"[节点4] 几何输入：{geometry_path}", file=sys.stderr)
         print(f"[节点4] 参考图目录：{pages_path or '（未找到）'}", file=sys.stderr)
-        print("===== NODE4 SYSTEM PROMPT（布局 + 走线）=====")
-        print(NODE4_SYSTEM_PROMPT)
-        print("===== NODE4 USER PROMPT =====")
-        print(
-            build_draw_prompt(
-                design_path=out_dir / "design.json",
-                datasheet_path=out_dir / "datasheet.json",
-                requirement_path=out_dir / "requirement.json",
-                geometry_path=geometry_path,
-                design=inputs["design"],
-                geometry_base=geometry_base,
-                pages_path=pages_path,
+        if args.agent == "codex":
+            print("===== CODEX SYSTEM PROMPT（简短）=====")
+            print(CODEX_SYSTEM_PROMPT)
+            print("===== CODEX USER PROMPT =====")
+            print(
+                build_codex_draw_prompt(
+                    design_path=out_dir / "design.json",
+                    datasheet_path=out_dir / "datasheet.json",
+                    requirement_path=out_dir / "requirement.json",
+                    geometry_path=geometry_path,
+                    pages_path=pages_path,
+                )
             )
-        )
+        else:
+            print("===== NODE4 SYSTEM PROMPT（布局 + 走线）=====")
+            print(NODE4_SYSTEM_PROMPT)
+            print("===== NODE4 USER PROMPT =====")
+            print(
+                build_draw_prompt(
+                    design_path=out_dir / "design.json",
+                    datasheet_path=out_dir / "datasheet.json",
+                    requirement_path=out_dir / "requirement.json",
+                    geometry_path=geometry_path,
+                    design=inputs["design"],
+                    geometry_base=geometry_base,
+                    pages_path=pages_path,
+                )
+            )
         return 0
 
-    if args.model:
-        os.environ["CHIPFLOW_MODEL"] = args.model
-    if args.profile:
-        os.environ["CHIPFLOW_PROFILE"] = args.profile
-
-    from chipflow.agent.dsh import settings_summary
-
-    try:
-        settings = _node4_settings(args.profile or "node4")
-    except Exception as exc:  # noqa: BLE001 - DshError / SDK 初始化错误
-        print(f"[节点4] 失败：{exc}", file=sys.stderr)
-        return 1
-
-    def runner(system_prompt: str, user_prompt: str, agent_dir: Path) -> str:
-        from chipflow.agent.dsh import run_agent_turn
-
-        return run_agent_turn(
-            system_prompt, user_prompt, agent_dir, settings=settings
+    agent = args.agent
+    if agent == "codex":
+        from chipflow.agent.codex import (
+            load_settings as load_codex_settings,
+            run_agent_turn as run_codex_turn,
         )
+        from chipflow.agent.codex import settings_summary as codex_settings_summary
 
-    result = draw(state, runner=runner)
+        try:
+            codex_settings = load_codex_settings()
+        except Exception as exc:  # noqa: BLE001 - 配置/SDK 初始化错误
+            print(f"[节点4] 失败：{exc}", file=sys.stderr)
+            return 1
+        if args.model:
+            codex_settings.model = args.model
+
+        def runner(system_prompt: str, user_prompt: str, agent_dir: Path) -> str:
+            return run_codex_turn(
+                system_prompt,
+                user_prompt,
+                agent_dir,
+                settings=codex_settings,
+                result_path=Path(agent_dir) / "codex_turn.json",
+            )
+
+        summary = codex_settings_summary(codex_settings)
+    else:
+        if args.model:
+            os.environ["CHIPFLOW_MODEL"] = args.model
+        if args.profile:
+            os.environ["CHIPFLOW_PROFILE"] = args.profile
+
+        from chipflow.agent.dsh import settings_summary
+
+        try:
+            settings = _node4_settings(args.profile or "node4")
+        except Exception as exc:  # noqa: BLE001 - DshError / SDK 初始化错误
+            print(f"[节点4] 失败：{exc}", file=sys.stderr)
+            return 1
+
+        def runner(system_prompt: str, user_prompt: str, agent_dir: Path) -> str:
+            from chipflow.agent.dsh import run_agent_turn
+
+            return run_agent_turn(
+                system_prompt, user_prompt, agent_dir, settings=settings
+            )
+
+        summary = settings_summary(settings)
+
+    result = draw(state, runner=runner, agent=agent)
     report = result.get("geometry_report") or {}
     if report:
-        report["agent"] = settings_summary(settings)
+        report["agent"] = summary
         try:
             out_dir = (
                 Path(args.out_dir).expanduser().resolve()
                 if args.out_dir
                 else Path(str(result.get("out_dir") or DEFAULT_OUTPUT_ROOT / lcsc))
             )
+            if agent == "codex":
+                turn_path = out_dir / "codex_turn.json"
+                if turn_path.is_file():
+                    try:
+                        turn_record = _read_json(turn_path)
+                    except InputError:
+                        turn_record = {}
+                    for key in (
+                        "sdk_version",
+                        "runtime",
+                        "thread_id",
+                        "turn_id",
+                        "turn_status",
+                        "usage",
+                        "turn_duration_ms",
+                        "init_seconds",
+                        "turn_wall_seconds",
+                        "total_seconds",
+                    ):
+                        if key in turn_record:
+                            report["agent"][key] = turn_record[key]
             _write_json(out_dir / "geometry_report.json", report)
         except OSError:
             pass
@@ -2585,6 +2815,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  design.json        {report.get('design_path', '')}")
         print(f"  placement_plan     {report.get('placement_plan_path', '')}")
         print(f"  wiring_plan        {report.get('wiring_plan_path', '')}")
+        print(
+            "  agent              {backend} / {model} / effort={effort}".format(
+                backend=summary.get("backend", agent),
+                model=summary.get("model", ""),
+                effort=summary.get("reasoning_effort", ""),
+            )
+        )
         print(
             "  尝试次数           单次调用 {draw}".format(
                 draw=report.get("attempts", {}).get("draw"),

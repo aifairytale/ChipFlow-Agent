@@ -205,6 +205,51 @@ eprj3 评分标准（L001–L011 及权重，开卷）:
 - 没有问题：`verdict=pass`、`patch={}`；看不清的放 `uncertain`，不算违规；
   `verdict=fail` 但 `patch` 为空或修补不合法 → 不改原文件并 `needs_human`。
 
+### 3.4 Codex Agent 绘图提示词（`CODEX_SYSTEM_PROMPT` / `CODEX_USER_TEMPLATE`）
+
+节点 4 绘图新增可选 runner `--agent codex`：使用本地 `openai_codex` SDK（自带 codex CLI），
+提示词保持简短，只说明 `design.json` 的编辑方法与硬约束，不注入 DSH 的分步算法与
+L001–L011 评分表，让 Codex 自主完成布局布线。Codex 直接编辑工作目录中的 `design.json`
+补全 `sch`；随后仍由节点 4 的 Python 做同一套契约/place/frames/走线/引脚碰撞/逐脚网表校验与合并。
+
+系统提示词：
+
+```text
+你是一位资深电路原理图布局布线工程师。
+直接读取并编辑工作目录下的 design.json，为该电路补全 sch 原理图几何，自主完成布局与布线。
+只允许新增或修改 design.json 的 sch 字段（place/frames/wires/flags/ports/notes）；
+不得改 parts、blocks、powers 等电路定义，不得写 pcb/board。
+完成后自行校验几何与网表，并用简短文字说明结果。
+```
+
+用户提示词模板（`{work_dir}` 由代码填入绝对路径）：
+
+```text
+工作目录: {work_dir}
+原理图页为单页 A4（坐标约 0..1170 × 0..825，10 mil，Y 向上），全部器件与 frame 必须落在页内。
+请读取 design.json（电路）、geometry_base.json（器件 bbox 与引脚局部坐标 pins[].at，10 mil，Y 向上）、datasheet.json、requirement.json 与 pages/（手册图，可能为空）。
+
+在 design.json 中补全 "sch" 对象（字段名与格式必须一致），不要写 pcb/board 或其他字段：
+- place: {partId: [x, y, angle]}，每个器件都要有；x/y 为 10 的整数倍，angle 为 0/90/180/270；
+- frames: {"1": [x1, y1, x2, y2], ...}，每个 block 一个框，包住该 block 全部器件；
+- wires: [{"net": 网络名, "points": [[x, y], ...], "label": false}, ...]，每段正交且非零，网络来自 design.json；
+- flags: [{"net": 电源网络, "at": [x, y], "kind": "up"|"down"}, ...]，只用于 design.json 的 powers，放在导线端点且不压在器件上；ports: []；notes: ["..."]。
+引脚图纸坐标 sheetAt = place 的 x,y + 按 angle 旋转后的 pins[].at：
+0°:(x,y) / 90°:(-y,x) / 180°:(-x,-y) / 270°:(y,-x)。
+每个非 NC 引脚都必须落在同网络 wires 的端点上；2 个及以上引脚的网络必须有导线；导线不得穿过其他网络的引脚或器件体；wire.label 一律 false。
+布局布线要求：主 IC 居中，器件不重叠并在 frame 内，图面清晰；两脚器件两端沿轴向的整条引线总长尽量相等（一端直接接 IC 引脚可不算）；除 powers 的电源网络可用 flag 外其余网络用导线连接；网络名显示由节点 5 统一隐藏。
+可在 .selfcheck/ 写临时脚本自检，也可参考 pages/ 或联网搜索；无需构建工程或截图（节点 5 负责）。
+最终以磁盘上的 design.json 为准，完成后确认 JSON 合法且所有引脚均已连接。
+```
+
+Codex 编辑后的 `design.json` 落盘规则：
+
+- 原始编辑快照另存 `design.codex.json`；`design.json` 在最终校验通过前恢复为节点 3 的纯电路输入，
+  失败时不会把未校验草稿留在 `design.json`；
+- 若 Codex 改动 `parts`/`blocks`/`powers` 等非 `sch` 字段，或写入 `pcb`/`board`，直接判 `failed`；
+- `sch` 通过同一套 Python 校验后，由 `merge_placement` + `merge_wiring` 与原始电路合并再写 `design.json`
+  （`wire.label` 统一置 `false`）；失败语义与 DSH 一致：结构/契约错 `failed`，布局/走线/网表错 `needs_human`，均不重试。
+
 ---
 
 ## 四、输出与校验
@@ -324,6 +369,21 @@ review_and_patch(state)（CLI: chipflow-node4 --lcsc X --review）:
 | 请求超时 | 默认不设上限（`NODE4_REQUEST_TIMEOUT=None`）；`CHIPFLOW_REQUEST_TIMEOUT` 可覆盖 | 默认不设上限 |
 | 重试 | **不重试**：一次调用，失败即 `needs_human`/`failed` | **每份节点5报告只一次**：不重试；失败保留原文件 |
 
+### 6.1 Codex Agent（节点 4 绘图可选 runner，`--agent codex`）
+
+| 项 | 值 |
+| --- | --- |
+| 调用方式 | `chipflow.agent.codex` 启动本地 Codex 虚拟环境 Python 执行 `chipflow.agent.codex_turn`（子进程 JSON 协议），主进程不依赖 `openai_codex` |
+| Python / SDK | 默认 `C:\Users\Administrator\Desktop\codex\.venv\Scripts\python.exe`，`openai_codex==0.177.4`（自带 `codex` CLI，app-server stdio） |
+| 代理 | 显式写入子进程与 SDK 环境：`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY=http://127.0.0.1:7890`（大小写都写），`NO_PROXY=localhost,127.0.0.1,::1` |
+| 模型 / 思考强度 | 默认 `gpt-6.3-astra` / `medium`（`CHIPFLOW_CODEX_MODEL` / `CHIPFLOW_CODEX_REASONING_EFFORT` 或 `--model` 覆盖） |
+| 沙箱 / 审批 | `Sandbox.workspace_write` + `ApprovalMode.deny_all`（在节点 4 工作目录内自主读写） |
+| 提示词 | 简短 `CODEX_SYSTEM_PROMPT` + 只讲 `design.json` 编辑方法与约束的 `CODEX_USER_TEMPLATE`（见 3.4） |
+| 产出方式 | Codex 直接编辑工作目录 `design.json` 补全 `sch`；Python 读取、校验并合并（`design.codex.json` 保留原始编辑快照） |
+| 调用次数 | 单次调用，不重试；超时默认不设上限（`CHIPFLOW_CODEX_TIMEOUT` 可设） |
+| 记录 | `codex_turn.json` 写入 thread/turn、usage、SDK 版本与耗时；`geometry_report.json` 的 `agent` 记录模型/强度/代理/SDK/使用量 |
+| 视觉自检 | `--review` 仍走原 `node4-vision`（DSH）；`--agent codex` 只作用于节点 4 绘图 |
+
 ---
 
 ## 七、CLI
@@ -331,7 +391,9 @@ review_and_patch(state)（CLI: chipflow-node4 --lcsc X --review）:
 ```powershell
 # 1) 节点 4 绘图：geometry_base → 单次 agent → design.json
 uv run chipflow-node4 --lcsc C42376977
+uv run chipflow-node4 --lcsc C42376977 --agent codex   # 可选：本地 Codex（gpt-6.3-astra / medium）
 uv run chipflow-node4 --lcsc C42376977 --dump-prompt    # 只看 geometry_base 与提示词
+uv run chipflow-node4 --lcsc C42376977 --agent codex --dump-prompt
 
 # 2) 节点 5：build.js + 门禁 + 截图，把截图与不合格项写进 build_attempt_<n>.json
 uv run chipflow-node5 --lcsc C42376977
@@ -372,7 +434,11 @@ uv run chipflow-node6 --lcsc C42376977
   修补后几何不合法保留原 design、本次绘图已完成一次视觉自检后再次调用直接 `needs_human`
   （不再调用模型）；
 - profile：node4 read/readImage、write/edit 关闭、pwsh 启用、bash 禁用、workspace-write、
-  web 插件齐全；node4-vision 只读 read/readImage、无 shell/联网；视觉 runner 使用 `node4-vision`。
+  web 插件齐全；node4-vision 只读 read/readImage、无 shell/联网；视觉 runner 使用 `node4-vision`；
+- Codex runner：默认 `gpt-6.3-astra` / `medium` / 7890 显式代理 / workspace-write + deny_all；
+  `codex_turn.py` 独立子进程协议与结果落盘、失败信息回传；简短提示词与文档 3.4 逐字一致；
+  Codex 直接编辑 `design.json` 的读取/校验/合并、电路改动与 `pcb`/`board` 拒绝、失败恢复纯电路输入、
+  未知 agent 拒绝、CLI `--dump-prompt --agent codex` 与默认 runner 选择。
 
 `tests/test_node5.py` 新增覆盖：构建后截图写入报告（`screenshots`/`screenshot`）、
 截图失败只记录不影响构建结论、redraw 文案明确“带截图与 findings 回节点 4 做视觉自检并局部修补（不重画）”。
@@ -386,6 +452,8 @@ uv run --group dev pytest -q
 
 > 需要 Node.js + easyeda-eprj3-skill 的真实 `build.js` 集成用例在这些前提不具备时会跳过；
 > 真实模型 / EasyEDA 客户端截图需配置 `DEEPSEEK_API_KEY` 并启动客户端后另行验证。
+> Codex runner 离线测试见 `tests/test_codex_agent.py`（真实 Codex 调用需要本机
+> `Desktop\codex\.venv` 与 `127.0.0.1:7890` 代理）。
 
 ---
 
@@ -403,3 +471,35 @@ uv run --group dev pytest -q
    重置。每次绘图只允许一次视觉自检（`repairs[]` 非空即拒绝再次 `--review`）。
 7. 节点 5 截图与节点 6 人审截图职责不同：节点 5 截图用于节点 4 视觉自检；
    节点 6 仍为交付人审新拍截图（绑定各自 attempt，不复用旧图）。
+8. `--agent codex` 只替换节点 4 绘图 runner；节点 4 视觉自检仍走 `node4-vision`。
+   Codex 提示词刻意保持简短（不注入 DSH 的分步算法与完整评分表），输出仍可能带
+   L011 等布局风格 warning；按节点 5 现有流程由后续唯一一次视觉修补/第 2 次构建收敛。
+
+---
+
+## 十、Codex 布局布线实测（MP1584EN / C15051，2026-12-15）
+
+环境：本机 EasyEDA Pro 客户端在线、`easyeda-eprj3` skill、`openai_codex 0.177.4`
+（`C:\Users\Administrator\Desktop\codex\.venv`）、显式 `http://127.0.0.1:7890` 代理。
+命令：`uv run chipflow-node4 --lcsc C15051 --agent codex`（提示词：系统 212 字符、
+用户模板 1066 字符；DSH 对照为 `deepseek-flash` / `high` 单次绘图 + 视觉修补）。
+
+| 指标 | DSH（现有 runner，`deepseek-flash` / `high`） | Codex（`gpt-6.3-astra` / `medium`） |
+| --- | --- | --- |
+| 节点 4 agent 耗时 | 439.91 s | **75.11 s**（SDK turn 72.81 s） |
+| 节点 4 总耗时（含几何输入） | 458.41 s | **90.59 s**（几何输入 15.44 s） |
+| 节点 4 结果 | `ok`（13 器件 / 51 导线 / 12 flag） | `ok`（13 器件 / 31 导线 / 12 flag） |
+| 节点 5 第 1 次构建 | `redraw`，86 分，1 error + 2 warning（L001 重叠、L009×2；ATTRMATCHCODE warn） | `redraw`（阈值 100），**94 分，0 error**，仅 3 个 L011 warning（R4/C4/C3 两端引线不等长；ATTRMATCHCODE warn） |
+| 后续修补/第 2 次构建 | 节点 4 视觉修补 221.66 s（改 C2/C1/C3 局部位置）→ 节点 5 第 2 次 101.94 s，100 分 `ok` | 未跑视觉修补；单次 Codex 绘图即到此结果 |
+| 首次 node4+node5 合计 | 545.97 s | **163.32 s**（节点 4 90.59 s + 节点 5 72.73 s） |
+| 截图 | [node4-dsh-C15051.png](evidence/node4-dsh-C15051.png)（修补后第 2 次构建） | [node4-codex-C15051.png](evidence/node4-codex-C15051.png)（第 1 次构建） |
+
+Codex 单次调用证据（`work/node4/C15051/codex_turn.json` / `geometry_report.json`）：
+thread `01a27a5a-528f-77b1-a13a-2cd60dffdbc9`，turn `01a27a5a-571e-7300-bce0-72f47a3c39c7`，
+`turn_status=completed`，`item_count=14`，usage total `input=114547 / output=2347 /
+reasoning=220 / total=116894` tokens；`design.codex.json` 保留 Codex 原始编辑快照。
+节点 4 Python 校验与节点 5 门禁：validate/ERC/intent 全过；lint 0 error、3 个 L011 warn；
+schDrc 0 error、1 个已知 ATTRMATCHCODE warn（与 DSH 基线相同，属性/库字段问题）。
+
+Codex 在最终回复中自主指出：原网表 D1 极性与手册续流方向相反、U1 裸露焊盘 EP 标为 NC；
+它按要求只改 `sch` 几何，未擅自改电路定义（电路问题留给上游节点 3 复核）。
