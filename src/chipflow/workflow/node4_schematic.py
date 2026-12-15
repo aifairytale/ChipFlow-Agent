@@ -1627,7 +1627,12 @@ def _resolve_repair_inputs(state: Node4State) -> dict[str, Any]:
         if not lcsc:
             lcsc = design_path.parent.name
     elif lcsc:
-        design_path = (DEFAULT_OUTPUT_ROOT / lcsc / "design.json").resolve()
+        if state.get("out_dir"):
+            design_path = (
+                Path(str(state["out_dir"])).expanduser().resolve() / "design.json"
+            )
+        else:
+            design_path = (DEFAULT_OUTPUT_ROOT / lcsc / "design.json").resolve()
     else:
         raise InputError("缺少 --lcsc 或 --design：无法定位节点 4 当前 design.json。")
     if not design_path.is_file():

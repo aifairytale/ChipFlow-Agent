@@ -659,6 +659,22 @@ def test_review_and_patch_reads_node5_screenshot_and_patches_locally(
     assert len(runner.calls) == 1
 
 
+def test_review_resolves_custom_out_dir_design(tmp_path: Path) -> None:
+    """--review 配合 --out-dir 时，默认读取该输出目录里的 design.json。"""
+    review_state, out_dir, _png = _seed_review(tmp_path)
+    custom = {
+        "lcsc": LCSC,
+        "out_dir": str(out_dir),
+        "build_root": review_state["build_root"],
+    }
+    runner = FakeRunner(
+        [{"verdict": "pass", "violations": [], "patch": {}, "changes": []}]
+    )
+    result = n4.review_and_patch(custom, runner=runner)
+    assert result["status"] == "ok", result.get("error")
+    assert result["repair_report"]["design_path"] == str(out_dir / "design.json")
+
+
 def test_review_and_patch_pass_keeps_design_unchanged(tmp_path: Path) -> None:
     review_state, out_dir, _png = _seed_review(tmp_path)
     before = (out_dir / "design.json").read_text(encoding="utf-8")
