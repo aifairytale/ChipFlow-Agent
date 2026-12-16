@@ -12,7 +12,7 @@
 ## 一、`datasheet.json`（=`DatasheetSpec`）字段说明
 
 落盘路径：`work/node1/<LCSC>/datasheet.json`。
-由 agent 输出、经 `parse_agent_json` → `_normalize_evidence` → `validate_spec` 校验后落盘；校验失败会带错误清单重试 1 次，仍失败则 `status="failed"`。
+由 agent 输出、经 `parse_agent_json` → `_normalize_evidence` → `validate_spec` 校验后，由 `crop_evidence_figures()` 裁剪五类图中间产物，再落盘；校验失败会带错误清单重试 1 次，仍失败则 `status="failed"`。
 
 ### 1.1 顶层
 
@@ -28,7 +28,7 @@
 | `layout_hints` | `list[str]` | 否 | `[]` | Layout 提示，最多 5 条（提示词约束） |
 | `tunable` | `list[Tunable]` | 否 | `[]` | 可调参数白名单 |
 | `protection` | `list[str]` | 否 | `[]` | 保护功能名称列表 |
-| `evidence` | `Evidence` | 是 | — | 来源证据（页码、图文来源） |
+| `evidence` | `Evidence` | 是 | — | 来源证据（五类图的页号/像素框、图文来源） |
 | `missing` | `list[Missing]` | 否 | `[]` | 手册未给出 / 无法确认的字段清单 |
 | `conflicts` | `list[Conflict]` | 否 | `[]` | 冲突清单；非空 → 节点 2 返回 `needs_human` |
 
@@ -55,11 +55,14 @@
 | 字段 | 类型 | 必填 | 默认 | 含义 / 校验 |
 | --- | --- | --- | --- | --- |
 | `settable` | `bool` | 是 | — | 输出是否可调（`true` 可调 / `false` 固定） |
-| `fixed` | `float \| None` | 否 | `None` | 固定输出版本电压；`settable=false` 时必须为正数 |
+| `fixed` | `bool` | 是 | — | 是否为固定电压输出（`true` 固定 / `false` 非固定） |
+| `typical_vout` | `list[float]` | 否 | `[]` | 手册典型输出电压数组；`null` 归一为 `[]`。`fixed=false` 时必须非空，列出典型输出电压；`fixed=true` 时把手册给出的固定输出电压也写入（如 `[5.0]`，未给可写 `[]` + `missing[]`）；每项必须为正数 |
 | `vref` | `float \| None` | 否 | `None` | 反馈基准电压；`settable=true` 时必须为正数 |
 | `vref_unit` | `str` | 否 | `"V"` | `vref` 单位标注 |
 | `formula` | `str \| None` | 否 | `None` | 输出电压公式；`settable=true` 时去空白后不能为空 |
 | `unit` | `str` | 否 | `"V"` | 输出电压单位标注 |
+
+> `vout` 校验：`settable=true` 时要求正数 `vref` 与非空 `formula`；`typical_vout` 每项 > 0；`fixed=false` 时 `typical_vout` 不能为空。原 `fixed` 的数值类型已改为 bool。
 
 ### 1.5 `iout`（`Iout`）
 
@@ -116,13 +119,29 @@
 
 ### 1.10 `evidence`（`Evidence`）
 
+> `evidence.pages` 字段已移除（`Evidence` 为 `extra="forbid"`，再输出 `pages` 会判校验失败）。
+> 五类图字段均为**必填但可为 `null`**：手册中不存在或无法定位的图写 `null`，并在 `missing[]` 说明。
+
 | 字段 | 类型 | 必填 | 默认 | 含义 / 校验 |
 | --- | --- | --- | --- | --- |
-| `pages` | `list[int]` | 是 | — | 结论来源页码；非空，且每页在 `1..manifest.pages` 内（越界 → 校验失败） |
+| `typical_application` | `FigureEvidence \| None` | 是 | — | Typical Application（典型应用电路）图所在页号与像素框 |
+| `package_reference` | `FigureEvidence \| None` | 是 | — | Package reference（封装参考）图所在页号与像素框 |
+| `block_diagram` | `FigureEvidence \| None` | 是 | — | Block Diagram（功能框图）所在页号与像素框 |
+| `pcb_layout_guide` | `FigureEvidence \| None` | 是 | — | PCB Layout Guide（PCB 布局指南）图所在页号与像素框 |
+| `recommended_land_pattern` | `FigureEvidence \| None` | 是 | — | Recommended land pattern 封装图及 NOTE 所在页号与像素框（同一个框同时覆盖封装图与 NOTE） |
 | `images_extracted` | `bool` | 否 | `False` | PDF 内嵌图是否成功提取；**以 manifest 为准，脚本覆盖写入** |
 | `images_used` | `bool` | 否 | `False` | agent 是否真的读取并使用了页面图；无渲染页或报告 `image_input_unsupported` 时脚本强制为 `False` |
 | `text_source` | `Literal` | 否 | `"text"` | 文本来源：`text` / `image` / `mixed`；**以 manifest 空文本页比例为准覆盖写入** |
 | `empty_text_pages` | `list[int]` | 否 | `[]` | 文本层为空的页码列表（整页图）；**以 manifest 为准覆盖写入** |
+
+`FigureEvidence`（五类图对象）：
+
+| 字段 | 类型 | 必填 | 默认 | 含义 / 校验 |
+| --- | --- | --- | --- | --- |
+| `page` | `int` | 是 | — | 图所在页号，必须在 `1..manifest.pages` 内（越界 → 校验失败） |
+| `bbox` | `list[int]` | 是 | — | 像素框 `[x0, y0, x1, y1]`，相对 `pages/page-XXX.png`（按 `manifest.dpi` 渲染，默认 150 DPI，左上角为原点）；必须恰好 4 个整数，且 `0 <= x0 < x1`、`0 <= y0 < y1`；提供 `page_sizes`（manifest 每页 `width`/`height`）时还要求 `x1 <= width`、`y1 <= height` |
+
+**图形裁剪中间产物**：校验通过后，节点 2 的 `crop_evidence_figures()` 按每个非空 `FigureEvidence` 的 `page` + `bbox`（像素坐标按 `dpi/72` 换算成 PDF 页面坐标）用 PyMuPDF 裁剪输出 `work/node2/<LCSC>/figures/<field>.png`（字段名如 `typical_application.png`、`recommended_land_pattern.png`）；每次裁剪前清理旧 PNG。裁剪失败 → `status="failed"`。
 
 ### 1.11 `missing[]`（`Missing`）
 
@@ -139,7 +158,7 @@
 | `detail` | `str` | 是 | — | 冲突详情 |
 
 节点 2 会在此列表上追加两类由脚本产生的冲突（按 `kind+detail` 去重）：
-- 需求冲突（`check_requirement`）：需求电流 > `iout.max`，或需求电压与固定输出偏差 > `max(0.05, fixed*1%)`。
+- 需求冲突（`check_requirement`）：需求电流 > `iout.max`；或 `vout.fixed=true` 且 `vout.typical_vout` 非空时，需求电压与任一固定输出电压偏差都 > `max(0.05, 该电压*1%)`。
 - 引脚比对冲突（`compare_pins`）：手册 `pins` 与本地库 `eda.js pins --lcsc` 的数量/引脚号集合/同号引脚名不一致（名称归一化忽略大小写、`N/C`→`NC`、去 `~`、空白、`_`、`-`）。
 
 ---
@@ -163,6 +182,7 @@
 | `images_used` | `bool` | agent 是否使用页面图（来自 `evidence.images_used`） |
 | `text_source` | `"text" \| "image" \| "mixed"` | 文本来源（来自归一化后的 evidence） |
 | `empty_text_pages` | `list[int]` | 空文本页列表（来自 manifest） |
+| `figure_crops` | `dict[str, str]` | 五类图裁剪产物路径映射 `{字段名: PNG 路径}`（如 `{"typical_application": "work/node2/<LCSC>/figures/typical_application.png"}`）；`null` 的图不出现；裁剪失败时为空且 `status="failed"` |
 | `missing` | `list[Missing]` | 抄录自 `datasheet.json.missing` |
 | `conflicts` | `list[Conflict]` | 合并 agent 冲突、需求冲突、引脚冲突并去重后的最终清单 |
 | `errors` | `list[str]` | 最后一次校验错误清单；成功时通常为空 |

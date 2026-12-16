@@ -31,6 +31,15 @@ ComponentKind = Literal[
 TextSource = Literal["text", "image", "mixed"]
 ConflictKind = Literal["pin_count", "pin_number", "pin_name", "value", "requirement"]
 
+# evidence 中五类图的字段名；每项为 {"page": int, "bbox": [x0, y0, x1, y1]} 或 null。
+FIGURE_FIELDS = (
+    "typical_application",
+    "package_reference",
+    "block_diagram",
+    "pcb_layout_guide",
+    "recommended_land_pattern",
+)
+
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -72,11 +81,17 @@ class Vin(_StrictModel):
 
 class Vout(_StrictModel):
     settable: bool
-    fixed: float | None = None
+    fixed: bool
+    typical_vout: list[float] = Field(default_factory=list)
     vref: float | None = None
     vref_unit: str = "V"
     formula: str | None = None
     unit: str = "V"
+
+    @field_validator("typical_vout", mode="before")
+    @classmethod
+    def _typical_vout_null_to_list(cls, value: object) -> object:
+        return _none_to_list(value)
 
 
 class Iout(_StrictModel):
@@ -153,8 +168,35 @@ class Tunable(_StrictModel):
         return _none_to_list(value)
 
 
+class FigureEvidence(_StrictModel):
+    """手册图形所在页与像素框（像素坐标相对 pages/page-XXX.png，左上角为原点）。"""
+
+    page: int
+    bbox: list[int]
+
+    @field_validator("bbox", mode="before")
+    @classmethod
+    def _bbox_to_list(cls, value: object) -> object:
+        if isinstance(value, tuple):
+            return list(value)
+        return value
+
+    @model_validator(mode="after")
+    def _bbox_valid(self) -> "FigureEvidence":
+        if len(self.bbox) != 4:
+            raise ValueError("bbox 必须是 [x0, y0, x1, y1] 四个整数")
+        x0, y0, x1, y1 = self.bbox
+        if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
+            raise ValueError("bbox 必须满足 0 <= x0 < x1 且 0 <= y0 < y1")
+        return self
+
+
 class Evidence(_StrictModel):
-    pages: list[int]
+    typical_application: FigureEvidence | None
+    package_reference: FigureEvidence | None
+    block_diagram: FigureEvidence | None
+    pcb_layout_guide: FigureEvidence | None
+    recommended_land_pattern: FigureEvidence | None
     images_extracted: bool = False
     images_used: bool = False
     text_source: TextSource = "text"
@@ -240,11 +282,13 @@ def validate_spec(
     *,
     lcsc: str,
     page_count: int,
+    page_sizes: dict[int, tuple[int, int]] | None = None,
 ) -> list[str]:
     """按节点 2 验收表校验，返回全部错误（空列表 = 通过）。
 
     这里只管“结构 + 必填 + 取值范围”；`conflicts[]` 不在这里修正，
-    节点 2 会把它当成硬停条件。
+    节点 2 会把它当成硬停条件。`page_sizes` 是 {页码: (像素宽, 像素高)}
+    （按 manifest.dpi 渲染的页面图尺寸），给出时校验图形像素框不越界。
     """
     try:
         spec = parse_spec(payload)
@@ -276,8 +320,13 @@ def validate_spec(
             errors.append("vout.vref: settable=true 时必须给出正数 vref")
         if not (spec.vout.formula or "").strip():
             errors.append("vout.formula: settable=true 时不能为空")
-    elif spec.vout.fixed is None or spec.vout.fixed <= 0:
-        errors.append("vout.fixed: settable=false 时必须为正数")
+    for index, value in enumerate(spec.vout.typical_vout):
+        if value <= 0:
+            errors.append(f"vout.typical_vout[{index}]: 必须为正数")
+    if not spec.vout.fixed and not spec.vout.typical_vout:
+        errors.append(
+            "vout.typical_vout: fixed=false 时必须列出手册典型输出电压数组"
+        )
 
     if not spec.pins:
         errors.append("pins: 不能为空")
@@ -296,17 +345,23 @@ def validate_spec(
             "app_circuit.description: images_extracted=false 时必须给出文字描述"
         )
 
-    if not spec.evidence.pages:
-        errors.append("evidence.pages: 不能为空")
-    else:
-        bad_pages = [
-            page
-            for page in spec.evidence.pages
-            if not (1 <= int(page) <= int(page_count))
-        ]
-        if bad_pages:
+    for field in FIGURE_FIELDS:
+        figure = getattr(spec.evidence, field)
+        if figure is None:
+            continue
+        if not (1 <= int(figure.page) <= int(page_count)):
             errors.append(
-                f"evidence.pages: 页码必须在 1..{page_count} 内，越界：{bad_pages}"
+                f"evidence.{field}.page: 页码必须在 1..{page_count} 内，"
+                f"越界：{figure.page}"
             )
+            continue
+        if page_sizes and figure.page in page_sizes:
+            width, height = page_sizes[figure.page]
+            x0, y0, x1, y1 = figure.bbox
+            if x1 > width or y1 > height:
+                errors.append(
+                    f"evidence.{field}.bbox: 像素框超出第 {figure.page} 页范围 "
+                    f"{width}x{height}：{figure.bbox}"
+                )
 
     return errors

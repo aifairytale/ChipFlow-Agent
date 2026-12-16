@@ -294,20 +294,21 @@ uv run chipflow-node1 --lcsc C42376977 --requirement "12V 转 5V 2A DCDC"
 2. `pdf_prepare` 把 PDF 拆成 `text/`、`pages/`、`images/` 与 `manifest.json`（纯脚本）。
 3. 渲染提示词，调用 DSH Agent（profile `node2`；只取最终文本，不信任它写文件）。
 4. 从文本里解析 JSON（容忍 Markdown 围栏与前后解释）。
-5. 用 `datasheet_spec.validate_spec()` 做 schema + 验收规则校验；失败时带错误清单**重试 1 次**。
-6. 叠加需求冲突检查与本地库引脚比对；有冲突 → `needs_human`。
-7. 写 `datasheet.json` 与 `extraction_report.json`。
+5. 用 `datasheet_spec.validate_spec()` 做 schema + 验收规则校验（含五类图 `page` / `bbox` 校验）；失败时带错误清单**重试 1 次**。
+6. 用 Python 按 `evidence` 五类图的 `page + bbox` 裁剪页面图，输出 `work/node2/<LCSC>/figures/<field>.png`；路径记入 `extraction_report.figure_crops`。
+7. 叠加需求冲突检查与本地库引脚比对；有冲突 → `needs_human`。
+8. 写 `datasheet.json` 与 `extraction_report.json`。
 
 **`datasheet.json` 顶层字段**
 
 | 字段 | 内容 |
 | --- | --- |
 | `part` | LCSC、厂商料号、厂商、拓扑（buck / boost / buck-boost / ldo / other）、一句话描述 |
-| `vin` / `vout` / `iout` / `fsw` | 输入、输出、电流、开关频率；固定输出版本给 `fixed`，可调版本给 `vref` + `formula` |
+| `vin` / `vout` / `iout` / `fsw` | 输入、输出、电流、开关频率；`vout.fixed` 为 bool（是否固定电压输出），`vout.typical_vout` 为典型输出电压数组（`fixed=false` 时必填非空），可调版本给 `vref` + `formula` |
 | `pins` | 引脚号、名称、类型、功能；引脚号唯一 |
 | `app_circuit` | 典型应用电路：元件、连接、文字描述、注意事项 |
 | `layout_hints` / `tunable` / `protection` | 布局要点、可调参数白名单、保护特性 |
-| `evidence` | 来源页码、是否提取 / 使用页面图、文本来源（text / image / mixed）、空文本页 |
+| `evidence` | 五类图的页号与像素框（`typical_application` / `package_reference` / `block_diagram` / `pcb_layout_guide` / `recommended_land_pattern`，不存在写 `null`；不再有 `pages`）、是否提取 / 使用页面图、文本来源（text / image / mixed）、空文本页 |
 | `missing` / `conflicts` | 手册没写的字段、手册与本地库 / 需求的冲突 |
 
 **关键规则**
@@ -318,7 +319,7 @@ uv run chipflow-node1 --lcsc C42376977 --requirement "12V 转 5V 2A DCDC"
 - 引脚比对调用 `easyeda-eprj3-skill/scripts/eda.js pins --lcsc` 读本地库；客户端不可用时只记 `pin_check=unavailable`，不阻塞。可用 `--no-pins` 显式跳过。
 - **不做 OCR**：只处理有文本层的电子版 PDF；某页文本层为空时用渲染图核对图形，读不出就写进 `missing[]`。
 
-**输出**：`work/node1/<LCSC>/datasheet.json`、`work/node1/<LCSC>/extraction_report.json`；拆解材料在 `work/node2/<LCSC>/`。
+**输出**：`work/node1/<LCSC>/datasheet.json`、`work/node1/<LCSC>/extraction_report.json`；拆解材料与五类图裁剪中间产物（`figures/*.png`）在 `work/node2/<LCSC>/`。
 
 **退出码**：`0` 成功；`2` 需要人工接管（`needs_human`）或缺 LCSC；`1` 失败。
 

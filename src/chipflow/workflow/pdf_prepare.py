@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,12 +40,19 @@ KEY_PAGE_HINTS = (
     "absolute maximum",
     "electrical characteristics",
     "recommended layout",
+    "recommended land pattern",
+    "land pattern",
+    "package reference",
+    "block diagram",
+    "pcb layout guide",
     "layout",
     "典型应用",
     "引脚",
     "极限参数",
     "电气特性",
     "布局",
+    "封装",
+    "框图",
 )
 
 
@@ -162,6 +170,9 @@ def prepare_pdf(
         for index in range(total_pages):
             page_number = index + 1
             page = doc.load_page(index)
+            zoom = dpi / 72.0
+            width_px = math.ceil(page.rect.width * zoom)
+            height_px = math.ceil(page.rect.height * zoom)
             text = page.get_text("text") or ""
             text_chars = len(text.strip())
             empty_text = text_chars < TEXT_MIN_CHARS
@@ -186,6 +197,8 @@ def prepare_pdf(
             manifest_pages.append(
                 {
                     "page": page_number,
+                    "width": width_px,
+                    "height": height_px,
                     "text_chars": text_chars,
                     "empty_text": empty_text,
                     "images": page_image_count,

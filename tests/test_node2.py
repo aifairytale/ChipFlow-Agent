@@ -25,6 +25,10 @@ def _make_pdf(path: Path) -> None:
         "VIN 4.5V-40V, VOUT 5V, IOUT 3A. Typical application circuit on page 8.",
         fontsize=11,
     )
+    # 像素框 [100, 1000, 300, 1200]（150dpi）对应的 PDF 区域，便于核对裁剪结果。
+    page1.draw_rect(
+        pymupdf.Rect(48, 480, 144, 576), color=(1, 0, 0), fill=(1, 0, 0)
+    )
     image_bytes = page1.get_pixmap(dpi=72).tobytes("png")
     page2 = doc.new_page()
     page2.insert_image(pymupdf.Rect(40, 40, 300, 400), stream=image_bytes)
@@ -44,7 +48,8 @@ def valid_spec(lcsc: str = LCSC) -> dict:
         "vin": {"min": 4.5, "max": 40, "unit": "V"},
         "vout": {
             "settable": False,
-            "fixed": 5.0,
+            "fixed": True,
+            "typical_vout": [5.0],
             "vref": None,
             "vref_unit": "V",
             "formula": None,
@@ -75,7 +80,14 @@ def valid_spec(lcsc: str = LCSC) -> dict:
         "tunable": [],
         "protection": ["过流", "过热"],
         "evidence": {
-            "pages": [1],
+            "typical_application": {
+                "page": 1,
+                "bbox": [100, 1000, 300, 1200],
+            },
+            "package_reference": None,
+            "block_diagram": None,
+            "pcb_layout_guide": None,
+            "recommended_land_pattern": None,
             "images_extracted": True,
             "images_used": True,
             "text_source": "mixed",
@@ -182,6 +194,15 @@ def test_successful_extraction(tmp_path: Path) -> None:
     assert report["text_source"] == "mixed"
     assert report["images_extracted"] is True
 
+    crop_path = Path(report["figure_crops"]["typical_application"])
+    assert crop_path.is_file()
+    assert crop_path.parent == Path(report["prepare_dir"]) / "figures"
+    assert crop_path.name == "typical_application.png"
+    pixmap = pymupdf.Pixmap(str(crop_path))
+    assert (pixmap.width, pixmap.height) == (200, 200)
+    assert pixmap.pixel(100, 100) == (255, 0, 0)
+    assert not list(crop_path.parent.glob("package_reference.png"))
+
 
 def test_retries_once_with_error_list(tmp_path: Path) -> None:
     work = make_node1(tmp_path)
@@ -263,6 +284,83 @@ def test_requirement_current_conflict_needs_human(tmp_path: Path) -> None:
     )
     assert any(c["kind"] == "requirement" for c in report["conflicts"])
     assert "4A" in " ".join(c["detail"] for c in report["conflicts"])
+
+
+def test_requirement_fixed_vout_mismatch_needs_human(tmp_path: Path) -> None:
+    work = make_node1(tmp_path, requirement="12V to 3.3V 2A")
+    runner = FakeRunner([json.dumps(valid_spec())])
+
+    result = n2.extract(
+        state_for(work, tmp_path, requirement="12V to 3.3V 2A"),
+        runner=runner,
+        pin_reader=lambda _lcsc: local_pins(),
+    )
+
+    assert result["status"] == "needs_human"
+    report = json.loads(
+        (work / LCSC / "extraction_report.json").read_text(encoding="utf-8")
+    )
+    details = " ".join(c["detail"] for c in report["conflicts"])
+    assert any(c["kind"] == "requirement" for c in report["conflicts"])
+    assert "3.3V" in details and "5V" in details
+
+
+def test_not_fixed_output_lists_typical_vouts(tmp_path: Path) -> None:
+    work = make_node1(tmp_path, requirement="12V 转 5V 2A")
+    spec = copy.deepcopy(valid_spec())
+    spec["vout"] = {
+        "settable": True,
+        "fixed": False,
+        "typical_vout": [1.8, 3.3, 5.0],
+        "vref": 0.8,
+        "vref_unit": "V",
+        "formula": "Vout = Vref × (1 + R1/R2)",
+        "unit": "V",
+    }
+    spec["evidence"]["typical_application"] = None
+    runner = FakeRunner([json.dumps(spec)])
+
+    result = n2.extract(
+        state_for(work, tmp_path, requirement="12V 转 5V 2A"),
+        runner=runner,
+        pin_reader=lambda _lcsc: local_pins(),
+    )
+
+    assert result["status"] == "ok"
+    datasheet = json.loads(
+        (work / LCSC / "datasheet.json").read_text(encoding="utf-8")
+    )
+    assert datasheet["vout"]["fixed"] is False
+    assert datasheet["vout"]["typical_vout"] == [1.8, 3.3, 5.0]
+    report = json.loads(
+        (work / LCSC / "extraction_report.json").read_text(encoding="utf-8")
+    )
+    assert report["figure_crops"] == {}
+
+
+def test_figure_bbox_out_of_page_bounds_retries_then_fails(tmp_path: Path) -> None:
+    work = make_node1(tmp_path)
+    broken = copy.deepcopy(valid_spec())
+    broken["evidence"]["typical_application"] = {
+        "page": 1,
+        "bbox": [100, 100, 99999, 200],
+    }
+    runner = FakeRunner([json.dumps(broken), json.dumps(broken)])
+
+    result = n2.extract(
+        state_for(work, tmp_path),
+        runner=runner,
+        pin_reader=lambda _lcsc: local_pins(),
+    )
+
+    assert result["status"] == "failed"
+    assert len(runner.calls) == 2
+    assert "evidence.typical_application.bbox" in runner.calls[1]
+    report = json.loads(
+        (work / LCSC / "extraction_report.json").read_text(encoding="utf-8")
+    )
+    assert report["figure_crops"] == {}
+    assert not (work / LCSC / "datasheet.json").exists()
 
 
 def test_pin_check_unavailable_still_succeeds(tmp_path: Path) -> None:
