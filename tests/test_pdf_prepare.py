@@ -46,6 +46,13 @@ def test_prepare_pdf_writes_text_pages_and_manifest(tmp_path: Path) -> None:
     assert manifest["images_extracted"] is True
     assert manifest["image_count"] >= 1
     assert manifest["sha256"] == sha256_file(pdf)
+    assert manifest["page_list"][0]["width"] > 0
+    assert manifest["page_list"][0]["height"] > 0
+    rendered = manifest["page_list"][0]
+    assert (rendered["width"], rendered["height"]) == (
+        pymupdf.Pixmap(str(out / "pages" / "page-001.png")).width,
+        pymupdf.Pixmap(str(out / "pages" / "page-001.png")).height,
+    )
 
     assert (out / "manifest.json").is_file()
     assert (out / "text" / "page-001.txt").read_text(encoding="utf-8").strip()

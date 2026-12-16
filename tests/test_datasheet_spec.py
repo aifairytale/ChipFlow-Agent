@@ -19,7 +19,8 @@ def valid_spec(lcsc: str = "C42376977") -> dict:
         "vin": {"min": 4.5, "max": 40, "unit": "V"},
         "vout": {
             "settable": False,
-            "fixed": 5.0,
+            "fixed": True,
+            "typical_vout": [5.0],
             "vref": None,
             "vref_unit": "V",
             "formula": None,
@@ -57,7 +58,11 @@ def valid_spec(lcsc: str = "C42376977") -> dict:
         ],
         "protection": ["过流", "过热"],
         "evidence": {
-            "pages": [1],
+            "typical_application": {"page": 1, "bbox": [100, 100, 400, 300]},
+            "package_reference": {"page": 2, "bbox": [100, 100, 400, 300]},
+            "block_diagram": None,
+            "pcb_layout_guide": None,
+            "recommended_land_pattern": None,
             "images_extracted": True,
             "images_used": True,
             "text_source": "text",
@@ -104,7 +109,8 @@ def test_settable_without_formula_fails() -> None:
     spec = valid_spec()
     spec["vout"] = {
         "settable": True,
-        "fixed": None,
+        "fixed": False,
+        "typical_vout": [1.8, 3.3, 5.0],
         "vref": 0.8,
         "vref_unit": "V",
         "formula": None,
@@ -114,6 +120,35 @@ def test_settable_without_formula_fails() -> None:
     assert any("formula" in error for error in errors)
 
 
+def test_not_fixed_requires_typical_vout_array() -> None:
+    spec = valid_spec()
+    spec["vout"].update({"settable": True, "fixed": False, "typical_vout": []})
+    spec["vout"].update({"vref": 0.8, "formula": "Vout = Vref × (1 + R1/R2)"})
+    errors = validate_spec(spec, lcsc="C42376977", page_count=11)
+    assert any("typical_vout" in error for error in errors)
+
+
+def test_not_fixed_with_typical_vout_passes() -> None:
+    spec = valid_spec()
+    spec["vout"].update(
+        {
+            "settable": True,
+            "fixed": False,
+            "typical_vout": [1.8, 3.3, 5.0],
+            "vref": 0.8,
+            "formula": "Vout = Vref × (1 + R1/R2)",
+        }
+    )
+    assert validate_spec(spec, lcsc="C42376977", page_count=11) == []
+
+
+def test_typical_vout_non_positive_fails() -> None:
+    spec = valid_spec()
+    spec["vout"]["typical_vout"] = [5.0, 0]
+    errors = validate_spec(spec, lcsc="C42376977", page_count=11)
+    assert any("typical_vout" in error and "正数" in error for error in errors)
+
+
 def test_lcsc_mismatch_fails() -> None:
     errors = validate_spec(
         valid_spec("C7950"), lcsc="C42376977", page_count=11
@@ -121,11 +156,74 @@ def test_lcsc_mismatch_fails() -> None:
     assert any("part.lcsc" in error for error in errors)
 
 
-def test_evidence_page_out_of_range_fails() -> None:
+def test_evidence_figure_page_out_of_range_fails() -> None:
     spec = valid_spec()
-    spec["evidence"]["pages"] = [99]
+    spec["evidence"]["typical_application"] = {
+        "page": 99,
+        "bbox": [0, 0, 10, 10],
+    }
     errors = validate_spec(spec, lcsc="C42376977", page_count=11)
     assert any("越界" in error for error in errors)
+
+
+def test_evidence_pages_field_removed() -> None:
+    spec = valid_spec()
+    spec["evidence"]["pages"] = [1]
+    errors = validate_spec(spec, lcsc="C42376977", page_count=11)
+    assert any("pages" in error for error in errors)
+
+
+def test_evidence_figure_bbox_invalid_fails() -> None:
+    spec = valid_spec()
+    spec["evidence"]["typical_application"] = {
+        "page": 1,
+        "bbox": [100, 100, 50, 300],
+    }
+    errors = validate_spec(spec, lcsc="C42376977", page_count=11)
+    assert any("bbox" in error for error in errors)
+
+    spec = valid_spec()
+    spec["evidence"]["typical_application"] = {
+        "page": 1,
+        "bbox": [100, 100, 300],
+    }
+    errors = validate_spec(spec, lcsc="C42376977", page_count=11)
+    assert any("bbox" in error for error in errors)
+
+
+def test_evidence_figure_bbox_out_of_page_pixels_fails() -> None:
+    spec = valid_spec()
+    errors = validate_spec(
+        spec,
+        lcsc="C42376977",
+        page_count=11,
+        page_sizes={1: (500, 500), 2: (500, 500)},
+    )
+    assert errors == []
+    spec["evidence"]["typical_application"] = {
+        "page": 1,
+        "bbox": [100, 100, 600, 300],
+    }
+    errors = validate_spec(
+        spec,
+        lcsc="C42376977",
+        page_count=11,
+        page_sizes={1: (500, 500), 2: (500, 500)},
+    )
+    assert any("超出" in error and "500x500" in error for error in errors)
+
+
+def test_evidence_figures_can_be_null() -> None:
+    spec = valid_spec()
+    for field in (
+        "typical_application",
+        "package_reference",
+        "block_diagram",
+        "pcb_layout_guide",
+        "recommended_land_pattern",
+    ):
+        spec["evidence"][field] = None
+    assert validate_spec(spec, lcsc="C42376977", page_count=11) == []
 
 
 def test_app_circuit_needs_components_or_description() -> None:
@@ -150,5 +248,6 @@ def test_null_optional_lists_are_normalized() -> None:
     spec["layout_hints"] = None
     spec["tunable"][0]["range"] = None
     spec["protection"] = None
+    spec["vout"]["typical_vout"] = None
     spec["evidence"]["empty_text_pages"] = None
     assert validate_spec(spec, lcsc="C42376977", page_count=11) == []

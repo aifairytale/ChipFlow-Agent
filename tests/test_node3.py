@@ -24,7 +24,7 @@ def spec_8pin() -> dict:
             "topology": "buck",
             "description": "4.5-40V 输入，5V/3A 固定输出，SOIC-8",
         },
-        "vout": {"settable": False, "fixed": 5.0, "vref": None, "formula": None},
+        "vout": {"settable": False, "fixed": True, "typical_vout": [5.0], "vref": None, "formula": None},
         "vin": {"min": 4.5, "max": 40},
         "iout": {"max": 3.0},
         "pins": [
