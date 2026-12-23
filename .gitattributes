@@ -1,0 +1,6 @@
+backend/**/*.sh text eol=lf
+backend/**/*.py text eol=lf
+backend/**/*.go text eol=lf
+backend/**/*.cjs text eol=lf
+backend/**/*.txt text eol=lf
+backend/*.ps1 text eol=crlf

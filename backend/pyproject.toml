@@ -1,0 +1,11 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 105
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"coze/agent_form.py" = ["F821"]
+"coze/stock.py" = ["F821"]
+"coze/verify.py" = ["F821"]
