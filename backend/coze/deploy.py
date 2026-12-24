@@ -37,10 +37,10 @@ def monitor(client, wf, execution):
                 if str(item.get("nodeId")) == END and item.get("output"):
                     out = json.loads(item["output"])
                     outcome = out.get("status")
-                    print({k: out[k] for k in ("status", "task_id", "agent", "summary") if k in out})
+                    print({k: out[k] for k in ("status", "task_id", "text") if k in out})
             if state != 2:
                 raise SystemExit("Coze test did not succeed")
-            if outcome not in ("needs_human", "ok"):
+            if outcome != "completed":
                 raise SystemExit("Coze returned a failed or missing task outcome")
             return
         if state is None:
@@ -130,15 +130,19 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--model", default="100002")
     parser.add_argument("--model-name", default="DeepSeek Flash")
-    parser.add_argument("--agent", choices=["codex", "dsh"])
+    parser.add_argument("--resource")
     parser.add_argument("--input", type=Path, default=ROOT / "backend/fixtures/badge.txt")
     parser.add_argument("--execution")
     parser.add_argument("--task")
     opts = parser.parse_args()
     if not all(s.isdigit() for s in (opts.space, opts.project)):
         parser.error("Invalid scope")
+    if opts.action == "save":
+        import re
+        if not re.fullmatch("[0-9a-f]{32}", opts.resource or ""):
+            parser.error("Provide --resource with the A2A resource ID")
     RUNTIME.mkdir(exist_ok=True)
-    state = RUNTIME / f"draft-{opts.space}-{opts.project}.txt"
+    state = RUNTIME / f"a2a-draft-{opts.space}-{opts.project}.txt"
     client = Studio(opts.space, opts.project)
     if state.exists():
         wf = state.read_text().strip()
@@ -163,7 +167,7 @@ def main():
         recheck(client, wf, opts.task)
         return
     if opts.action == "save":
-        canvas = graph(opts.model, opts.model_name)
+        canvas = graph(opts.model, opts.model_name, opts.resource)
         backup = client.call("canvas", workflow_id=wf, **client.scope)
         record("before-" + wf + "-" + str(time.time_ns()) + ".json", backup)
         client.save(wf, canvas)
@@ -182,8 +186,6 @@ def main():
     else:
         if opts.action == "run":
             inputs = dict(input=opts.input.read_text(encoding="utf-8-sig").strip())
-            if opts.agent:
-                inputs["agent"] = opts.agent
             execution = str(client.run(wf, inputs))
         else:
             execution = opts.execution

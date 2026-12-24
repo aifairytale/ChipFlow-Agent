@@ -27,9 +27,13 @@ DIVIDER = (BACKEND / "fixtures/divider.txt").read_text(encoding="utf8").strip()
 
 
 def code_node(node_id, **params):
-    node = next(n for n in graph()["nodes"] if n["id"] == node_id)
     namespace = {"Args": dict, "Output": dict}
-    exec(compile(node["data"]["inputs"]["code"], node_id, "exec"), namespace)
+    if node_id == "legacy-verify":
+        source = (BACKEND / "coze/verify.py").read_text("utf8")
+    else:
+        node = next(n for n in graph()["nodes"] if n["id"] == node_id)
+        source = node["data"]["inputs"]["code"]
+    exec(compile(source, node_id, "exec"), namespace)
     return asyncio.run(namespace["main"](SimpleNamespace(params=params)))
 
 
@@ -40,7 +44,7 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(len(nodes), 12)
         self.assertEqual(sum(n["type"] == "31" for n in nodes.values()), 6)
         self.assertEqual(len(data["edges"]), 5)
-        self.assertEqual([n["type"] for n in list(nodes.values())[:6]], ["1", "3", "5", "5", "5", "2"])
+        self.assertEqual([n["type"] for n in list(nodes.values())[:6]], ["1", "3", "5", "5", "905", "2"])
         for node in nodes.values():
             inputs = node["data"].get("inputs", {})
             for p in inputs.get("inputParameters", []):
@@ -55,11 +59,18 @@ class CanvasTests(unittest.TestCase):
             x = p["input"]["value"]["content"]
             self.assertIsInstance(x, bool if p["name"] == "enableChatHistory" else str)
         self.assertNotIn("from eda.", nodes[STOCK]["data"]["inputs"]["code"])
-        self.assertTrue(
-            nodes[AGENT]["data"]["inputs"]["code"].startswith("# chipflow.external-agent/v1\n")
-        )
-        with self.assertRaisesRegex(RuntimeError, "ExternalAgent"):
-            code_node(AGENT)
+        self.assertEqual(nodes[AGENT]["type"], "905")
+        self.assertNotIn("code", nodes[AGENT]["data"]["inputs"])
+        self.assertNotIn("language", nodes[AGENT]["data"]["inputs"])
+
+    def test_a2a_binding(self):
+        resource = "a" * 32
+        agent = next(n for n in graph(resource=resource)["nodes"] if n["id"] == AGENT)
+        self.assertEqual(agent["data"]["inputs"]["externalAgentId"], resource)
+        self.assertEqual([o["name"] for o in agent["data"]["outputs"]], ["text", "task_id", "status"])
+        self.assertEqual(json.loads(code_node("140001", input="测试")["task"]), {"input": "测试"})
+        with self.assertRaises(ValueError):
+            graph(resource="not-an-id")
 
     def test_matching(self):
         self.assertTrue(rules.matches(BADGE))
@@ -104,12 +115,12 @@ class CanvasTests(unittest.TestCase):
             artifacts=[".runtime/runs/" + ident + "/manifest.json"],
             eda={"plan_passed": True},
         )
-        out = code_node("140001", artifact=json.dumps(a), **payload)
+        out = code_node("legacy-verify", artifact=json.dumps(a), **payload)
         self.assertEqual(out["status"], "needs_human")
         self.assertIn("DRIVER", out["issues"])
         for invalid in [dict(id="e" * 32), dict(input_hash="0" * 64), dict(artifacts=["../../outside"])]:
             with self.assertRaises(ValueError):
-                code_node("140001", artifact=json.dumps({**a, **invalid}), **payload)
+                code_node("legacy-verify", artifact=json.dumps({**a, **invalid}), **payload)
 
     def test_inventory_requires_detail_and_live_count(self):
         class Client:

@@ -1,0 +1,44 @@
+{
+  "7981d6d8449615a21b93ec19ca5e4bf616e244acc086d2f9f81eaef36a082654": {
+    "name": "easyeda-eprj3",
+    "repacked_sha256": "267c325d692b8e8362fe82776b5375044d565dca0e85528ee8d93c7b25ec67d4",
+    "eda": true,
+    "scripts": [
+      "scripts/build.js",
+      "scripts/eda.js",
+      "scripts/init.js",
+      "scripts/validate.js",
+      "scripts/audit3d.js",
+      "scripts/drc.js",
+      "scripts/erc.js",
+      "scripts/netlist.js",
+      "scripts/netcheck.js",
+      "scripts/padcheck.js",
+      "scripts/lint-layout.js",
+      "scripts/report.js",
+      "scripts/layout-review.js"
+    ]
+  },
+  "a6b2ac1500695c5779eeb219df05c1f3a7186a49627738cf3bc67aeb7518d728": {
+    "name": "easyeda-cli",
+    "repacked_sha256": "254df33992be24edae70164bb9c1e832078476340a54bce5215e4fc8bae14da9",
+    "eda": true,
+    "scripts": [
+      "scripts/detect-easyeda-cli.ps1"
+    ]
+  },
+  "605549e2569f3d0f1c1bf8ae3a821e404534718f2c559be254404326ee889d23": {
+    "name": "easyeda-api",
+    "repacked_sha256": "7f7a7b9575383a8b11826e6782cb7d5cc8a3d3e1b9cf191a27c4b884d802b8f8",
+    "eda": true,
+    "scripts": []
+  },
+  "b13509eb26c14c5dde7b97853dcabc89bd1cbf52f6fac1e40613a80773c5e029": {
+    "name": "easyeda-format",
+    "repacked_sha256": "2055ab05278889b32cc23ebf0cb3298209ae7ecdb7677075304c634134988acd",
+    "scripts": [
+      "validate-source.js",
+      "validate.js"
+    ]
+  }
+}

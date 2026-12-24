@@ -1,0 +1,20 @@
+- plugin_id: 986
+  version: v1.0.0
+  plugin_type: 1
+  openapi_doc_file: chipflow_eda.yaml
+  manifest:
+    schema_version: v1
+    name_for_model: chipflow_eda
+    name_for_human: EasyEDA CLI
+    description_for_model: 通过本机嘉立创 EDA 专业版只读查询版本和文档，检查编辑器连接，校验 EPRJ3 源码。
+    description_for_human: 本机嘉立创 EDA 专业版 · 版本与连接诊断、API / 格式文档、工程源码校验
+    auth:
+      type: none
+    logo_url: default_icon/workflow_icon/icon-code.jpg
+    api:
+      type: coze-studio-custom
+    common_params: {}
+  tools:
+    - {tool_id: 9860001, method: post, sub_url: /status}
+    - {tool_id: 9860002, method: post, sub_url: /docs}
+    - {tool_id: 9860003, method: post, sub_url: /validate}

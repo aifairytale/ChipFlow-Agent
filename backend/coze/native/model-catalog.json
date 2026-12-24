@@ -1,0 +1,340 @@
+{
+ "deepseek": {
+  "deepseek-flash": {
+   "context": 1048576,
+   "output": 393216,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "deepseek-v4-flash": {
+   "context": 1048576,
+   "output": 393216,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "deepseek-v4-flash-vision-exp": {
+   "context": 1048576,
+   "output": 393216,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "deepseek-v4-pro": {
+   "context": 1048576,
+   "output": 393216,
+   "vision": false,
+   "tools": true,
+   "audio": false,
+   "video": false
+  }
+ },
+ "minimax": {
+  "minimax-m4": {
+   "context": 1000000,
+   "output": 262144,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "minimax-m4-highspeed": {
+   "context": 1000000,
+   "output": 262144,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "minimax-m3.1-flash": {
+   "context": 1000000,
+   "output": 524288,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "minimax-m3": {
+   "context": 1000000,
+   "output": 524288,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "minimax-m2.7": {
+   "context": 204800,
+   "output": 204800,
+   "vision": false,
+   "tools": true,
+   "audio": false,
+   "video": false
+  }
+ },
+ "zhipuai": {
+  "glm-5.3": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": false,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "glm-5.3-flash": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  },
+  "glm-5.2": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": false,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "glm-5.1": {
+   "context": 204800,
+   "output": 0,
+   "vision": false,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "glm-5v-turbo": {
+   "context": 204800,
+   "output": 0,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  }
+ },
+ "moonshot": {
+  "kimi-k3.1-pro": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "kimi-k3.1-pro-highspeed": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  },
+  "kimi-k3": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": true
+  }
+ },
+ "tongyi": {
+  "qwen4-max": {
+   "context": 1000000,
+   "output": 262144,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  },
+  "qwen3.8-max": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  },
+  "qwen3.8-flash": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  },
+  "qwen3.7-plus": {
+   "context": 1000000,
+   "output": 131072,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": true
+  },
+  "qwen-plus": {
+   "context": 1000000,
+   "output": 32768,
+   "vision": false,
+   "tools": false,
+   "audio": false,
+   "video": false
+  }
+ },
+ "hunyuan": {
+  "hy4": {
+   "context": 1048576,
+   "output": 65536,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "hy4-flash": {
+   "context": 1048576,
+   "output": 65536,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "hy3": {
+   "context": 262144,
+   "output": 128000,
+   "vision": false,
+   "tools": true,
+   "audio": false,
+   "video": false
+  }
+ },
+ "openai": {
+  "gpt-4.1-mini": {
+   "context": 1047576,
+   "output": 32768,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "gpt-4.1": {
+   "context": 1047576,
+   "output": 32768,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "gpt-4o-mini": {
+   "context": 128000,
+   "output": 16384,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": false
+  },
+  "gpt-6.3-astra": {
+   "context": 1050000,
+   "output": 128000,
+   "vision": true,
+   "tools": false,
+   "audio": true,
+   "video": false
+  },
+  "gpt-6.2-astra": {
+   "context": 1050000,
+   "output": 128000,
+   "vision": true,
+   "tools": false,
+   "audio": false,
+   "video": false
+  }
+ },
+ "anthropic": {
+  "claude-sonnet-4-6": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "claude-opus-4-6": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "claude-sonnet-5": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "claude-opus-5": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
+  "claude-sonnet-5-5": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  }
+ },
+ "gemini": {
+  "gemini-4-carbon": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": true,
+   "video": true
+  },
+  "gemini-4-neon": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": true,
+   "video": true
+  },
+  "gemini-4-hydrogen": {
+   "context": 1048576,
+   "output": 1048576,
+   "vision": true,
+   "tools": true,
+   "audio": true,
+   "video": true
+  },
+  "gemini-3.8-flash": {
+   "context": 1048576,
+   "output": 65536,
+   "vision": true,
+   "tools": true,
+   "audio": true,
+   "video": true
+  },
+  "gemini-3.6-flash": {
+   "context": 1048576,
+   "output": 65536,
+   "vision": true,
+   "tools": true,
+   "audio": true,
+   "video": true
+  }
+ }
+}

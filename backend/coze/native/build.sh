@@ -8,9 +8,13 @@ test ! -e "$output" || { echo "Refusing to replace an existing binary" >&2; exit
 go version | grep -q 'go1\.24\.' || { echo "Use Go 1.24.x" >&2; exit 1; }
 python3 "$here/install.py" "$src"
 cd "$src/backend"
-gofmt -w domain/workflow/entity/node_meta.go domain/workflow/internal/canvas/adaptor/to_schema.go \
-  domain/workflow/internal/nodes/externalagent/*.go
+gofmt -w api/router/external_agents.go domain/workflow/entity/vo/agent_settings.go domain/workflow/internal/execute/{context,callback}.go \
+  application/workflow/init.go domain/externalagents/*.go domain/plugin/conf/load_plugin.go domain/plugin/service/tool/eda_plugin.go \
+  domain/workflow/internal/nodes/llm/{prompt,skill_tools}.go domain/workflow/entity/node_meta.go domain/workflow/internal/canvas/adaptor/to_schema.go \
+  domain/workflow/internal/nodes/externalagent/*.go domain/workflow/internal/nodes/llm/llm.go domain/workflow/entity/vo/canvas.go bizpkg/llm/modelbuilder/{flash,flash_options,flash_options_test,deepseek,llm_params}.go domain/workflow/entity/vo/modelmgr.go
 export CGO_ENABLED=0 GOMAXPROCS="${GOMAXPROCS:-2}"
-go test -count=1 -vet=off -p 2 -mod=readonly ./domain/workflow/internal/nodes/externalagent
+go test -count=1 -vet=off -p 2 -mod=readonly ./bizpkg/config/modelmgr -run TestProvider
+go test -count=1 -vet=off -p 2 -mod=readonly ./bizpkg/llm/modelbuilder -run TestFlashOptions
+go test -count=1 -vet=off -p 2 -mod=readonly ./domain/externalagents ./domain/workflow/internal/nodes/externalagent
 go build -mod=readonly -p 2 -ldflags='-s -w' -o "$output" main.go
 sha256sum "$output"

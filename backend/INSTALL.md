@@ -1,40 +1,6 @@
-# 在本地接入现有 Coze Studio
+# 部署外部 Agent 资源
 
-## 前提
-
-本流程基于 Windows 用户会话、WSL2 中的 Coze Studio 0.5.1 Compose 部署和同机嘉立创 EDA 专业版。部署脚本只针对已有的 `coze-server` 服务。先确认本机能登录并运行 DeepSeek 节点。Python 节点需能导入 httpx 并访问嘉立创国内贴片目录。本次使用可信人员专用的 Local Python 实例。沙箱模式或其他 Coze 版本需单独验证。
-
-| 组件 | 实测版本或来源 | 作用 |
-|---|---|---|
-| Windows Python | 3.11 | 桥接进程、部署和复验 |
-| Coze Python | 3.12.11，httpx 0.28.1 | 画布库存、核验节点 |
-| Node.js | 22.23.1 | 官方 EPRJ3 脚本和客户端 API |
-| 嘉立创 EDA 专业版 | lceda-pro 4.1.126 | 器件解析、文档同步、DRC |
-| [Coze Studio](https://github.com/coze-dev/coze-studio/tree/v0.5.1) | v0.5.1，Apache-2.0 | Go 节点和工作流编译 |
-| Go | linux/amd64 1.24.13 | 使用仓库指定的 1.24 工具链编译 |
-| [easyeda-eprj3-skill](https://github.com/easyeda/easyeda-eprj3-skill/tree/93c2598e19ca433f833a32ad727aaaf3543c37ac) | 93c2598，MIT | design.json、build、netcheck |
-| [easyeda-format-skill](https://github.com/easyeda/easyeda-format-skill/tree/dd668f5ba5148365c89df0b45d5afc5e60ce8404) | dd668f5，MIT | 工程字段 |
-| [easyeda-client-cli](https://github.com/easyeda/easyeda-client-cli/tree/5452c638fca802ea29e27277479a56d869feb10a) | 5452c63 | CLI 使用说明 |
-| [easyeda-api-skill](https://github.com/easyeda/easyeda-api-skill/tree/0a4d671b3df9bcb5c305d32cca30452854be6697) | 0a4d671 | 客户端 API 文档 |
-
-后两项快照根目录未见单独的 LICENSE 文件。只在本地临时目录拉取参考资料，未将上游源码、可执行文件和客户工程打包到本仓库。适配代码与上游分开管理。
-
-## 准备 Windows
-
-从当前仓库根目录启动 PowerShell。现有 Python 环境若已安装 requests，可跳过创建新环境。用当前用户登录 lceda-pro 和 Codex。启用 DSH 时先配置本机 DeepSeek Harness 的 headless profile。
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r backend/requirements.txt
-.\backend\fetch-upstream.ps1
-lceda-pro --version
-node --version
-codex login status
-python -m unittest discover -s backend/tests -v
-```
-
-`fetch-upstream.ps1` 只使用官方远端和指定提交。发现已存在的快照被修改或版本不同会停止并保留现场。不要把其他工程的同名文件复制到这些目录。
+使用 Coze Studio 0.5.1、Go 1.24 和现有 Compose 部署。激活脚本针对本机的 coze-server 和 coze-web 两个服务，要求已有 docker-compose.override.yml。请在没有运行中任务时激活。
 
 ## 构建和加载后端
 
@@ -44,7 +10,7 @@ python -m unittest discover -s backend/tests -v
 set -euo pipefail
 CF="$PWD"
 COZE_ROOT=/opt/ai-local/coze-studio-0.5.1
-mkdir -p "$COZE_ROOT/chipflow" "$CF/.runtime/queue"
+mkdir -p "$COZE_ROOT/chipflow"
 BUILD=$(mktemp -d "$COZE_ROOT/chipflow/build-XXXXXXXX")
 cd "$BUILD"
 curl --fail --location --output coze.tar.gz https://codeload.github.com/coze-dev/coze-studio/tar.gz/refs/tags/v0.5.1
@@ -52,51 +18,62 @@ echo 'd82effac5d334abe2c206a1c14fa6e8eecfc035a036ff96035f07d2420f660a5  coze.tar
 tar -xzf coze.tar.gz
 go version
 bash "$CF/backend/coze/native/build.sh" "$BUILD/coze-studio-0.5.1" "$BUILD/opencoze"
-python3 "$CF/backend/coze/native/activate.py" "$COZE_ROOT/docker" "$BUILD/opencoze" "$CF/.runtime/queue"
+python3 "$CF/backend/coze/native/activate.py" "$COZE_ROOT/docker" "$BUILD/opencoze"
 ```
 
-`install.py` 在单独的上游树中加入 ExternalAgent 元数据、适配器和节点包。原版镜像文件保持不变。`activate.py` 适配当前实例中已有的 override 和服务名，先在 `chipflow/releases/` 保存仅本机可读的 override 备份，再将版本化二进制只读挂载到 `/app/opencoze`。Windows 的 `.runtime/queue` 挂载到 `/opt/chipflow-tasks`。脚本验证 Compose 的最终挂载配置，只重建 coze-server。端口未就绪则尝试恢复备份。更新时先等待已有任务结束。
 
-回退时将脚本打印的备份复制回原路径，运行下列命令。回退会让带有 ExternalAgent 标记的节点报错，其他工作流仍走其原有适配器。
+脚本备份 override 到 chipflow/releases，重建 Web 和 Server。后端二进制和带资源库入口的页面以只读方式挂载。回退时将对应的 override 备份还原为 docker/docker-compose.override.yml，在 docker 目录执行以下命令。
 
 ```bash
-cd "$COZE_ROOT/docker"
-cp -- "$BACKUP_FILE" docker-compose.override.yml
-docker compose config -q
-docker compose up -d --no-deps --pull never --force-recreate coze-server
+docker compose up -d --no-deps --pull never --force-recreate coze-server coze-web
 ```
 
-## 安装画布和试跑
+## 存储和网络
 
-下列命令在 Windows 的仓库根目录执行。将变量设置为本机工作空间和项目编号。默认使用本机已有的 DeepSeek Flash 模型配置，如编号不同请在 save 时设置 `--model` 和 `--model-name`。账号密码由控制台临时输入，不会写入仓库。Coze 重新登录可能使之前的监控会话失效。此时用执行编号恢复查询，无需重复运行模型。
+资源按用户及空间保存在 chipflow/agents。将 chipflow/agent.key 与加密数据分开备份。密钥丢失后无法读取已有资源。宿主机管理员和后端进程能够读取凭据。仅向可信服务发送任务。
+
+默认仅连接公网 IPv4 HTTPS。内网服务需在 coze-server 的 environment 中设置 CHIPFLOW_A2A_ORIGINS，以逗号分隔精确来源，例如 https://agent.internal:9443。配置后重新创建容器。HTTP 明文传输仅适合隔离测试。容器内的 localhost 指容器自身。
+
+## 可选的 Codex 服务
+
+激活时可追加 `--codex-origin http://172.18.0.1:19094`，地址应使用 coze-server 的实际 Docker 网关。激活后从 Windows 仓库根目录运行以下命令。注册脚本会读取 WSL 的本机服务凭据，登录 Coze，创建 Codex 资源和专用测试草稿，并消耗一次 Codex 调用。已注册时仅启动服务即可。不要对非可信的共享实例执行。
 
 ```powershell
-.\backend\start-bridge.ps1
-$scope = @('--space', $SpaceId, '--project', $ProjectId)
-python backend/coze/deploy.py save @scope
-python backend/coze/deploy.py inspect @scope
-python backend/coze/deploy.py run @scope --agent codex
-python backend/coze/deploy.py run @scope --input backend/fixtures/divider.txt
+# 仅需普通 A2A 时使用下列命令。要使用本机技能，请改用后文的一体化启动脚本。
+.\backend\coze\native\start-codex.ps1
+python backend/coze/codex_demo.py $SpaceId $ProjectId
 ```
 
-`save` 首次创建专属草稿，后续读取 `.runtime/draft-<space>-<project>.txt`，同时核对名称、项目和空间。保存前备份当前画布到本机，保存后回读实际 schema。此命令会更新该草稿，用户在页面做了编辑时请先核对差异。创建接口超时后，先从项目核对实际生成的 ID，避免重复建稿。切勿将其他工作流的 ID 填入记录文件。
+外部 Agent 节点可选独立会话、工作流共享会话或持久会话。使用「会话管理」配置范围，点击服务名称旁的齿轮设置模型与思考强度。详见[并行分支、历史变量和参数说明](coze/native/SESSIONS.md)。更新 A2A 服务端代码后，请重新启动原服务，确保 Agent Card 能力与节点设置一致。
+
+## 可选的硬件评审模板
+
+在仓库根目录安装 backend/requirements.txt 中的依赖。从资源库点击「复制资源 ID」取得 32 位资源 ID，以以下命令创建新的 A2A 草稿。模板会将需求、架构、接口、风险和库存发送给绑定服务。运行前应确认数据共享范围。模板还依赖模型和库存查询网络。
 
 ```powershell
-python backend/coze/deploy.py status @scope --execution $ExecutionId
-python backend/verify_run.py $ExecutionId --bundle --reopen
+$scope = @("--space", $SpaceId, "--project", $ProjectId)
+python backend/coze/deploy.py save @scope --resource $ResourceId
+python backend/coze/deploy.py run @scope --input backend/fixtures/badge.txt
 ```
 
-复验脚本要求有设计候选并正确保留评审状态，检查运行节点、需求摘要哈希、文件摘要、库存、器件用量、原理图和 PCB 一致性等。它接受真实存在的 DRC 失败报告，将结果打印出来。终端退出 0 代表闭环证据相互吻合，制造放行仍需单独评审。
+使用独立的 a2a-draft 状态文件。再次保存会替换该模板草稿并备份旧画布。既有本地设计草稿不会自动迁移。旧版 verify_run.py 和库存复查只适用于历史设计产物。
 
-选用 `--reopen` 会把刚生成并校验过的压缩包解压至新目录，独立运行官方 netcheck，启动临时 lceda-pro 会话回读图页、器件和铜层，然后关闭本次会话。该选项包含打包操作，不会重跑模型或查料。省略它则只做本地数据检查和打包。
+## DeepSeek Flash 图片输入
 
-## 只复查原 BOM 的库存
+激活时会更新模型模板中的 `deepseek-flash` 图片能力。已注册的实例单独保存在 MySQL 的 `model_instance`。检查目标实例的模型标识和名称后，可对本机实例执行以下更新，其他安装需要改用对应 ID。
 
-运行完成后，如果供应商页面临时不可用，或评审前需要更新数量，可单独运行库存节点。`$TaskId` 使用结束节点返回的 32 位任务号。`$ExecutionId` 为原设计工作流的执行编号，`$StockExecutionId` 为这次单节点复查返回的编号。
-
-```powershell
-python backend/coze/deploy.py stock @scope --task $TaskId
-python backend/verify_run.py $ExecutionId --bundle --stock-execution $StockExecutionId --reopen
+```sql
+UPDATE model_instance SET capability=JSON_SET(capability,'$.image_understanding',CAST('true' AS JSON),'$.support_multi_modal',CAST('true' AS JSON)) WHERE id=100002 AND display_info->>'$.name'='DeepSeek Flash' AND deleted_at IS NULL;
+SELECT id,capability FROM model_instance WHERE id=100002;
 ```
 
-第一次命令通过 Coze 的 `nodeDebug` 仅执行库存 Python 节点，不调用模型和 EDA。第二次命令校验设计源哈希、任务号、需求和 BOM 的原始料号，将复查单加入本地评审 ZIP。原任务目录不变。命中十分钟缓存时，结果保留实际查询时刻。只有旧记录时显示未核实。复查不会用另一个型号自动覆盖设计。
+重启 coze-server 后，在视觉理解输入中上传图片，命名为 picture，并在用户提示词中引用 `{{picture}}`。图文请求经 DeepSeek 的 OpenAI 兼容接口发送到该实例配置的地址。外部 Agent 的图片随 A2A 请求发送给选定服务。请仅上传允许相应服务处理的图片。
+
+
+## Skills 执行器与本机工具
+
+本机 EDA 工作流请按 [Windows 本机运行指南](coze/native/runtime/README.md) 准备依赖，再运行 `backend/coze/native/start-runtime.ps1`，首次指定 `-StudioUser`、`-Space`、`-EdaCLI` 和 `-Remember`。不要同时运行上面的独立 A2A 启动命令。已启动旧服务的用户请先核实进程并等待现有任务退出。后续双击仓库根目录的 `coze-start.cmd` 即可启动 Coze 和两项本机服务。直接启动 Docker 容器时，另执行一次 `start-runtime.ps1`。
+
+大模型节点通过现有技能工具访问 Windows 执行器。本机 Codex A2A 直接加载已绑定的平台技能，使用任务内的本机工具。普通第三方 A2A 不能调用 Windows 执行器。需要隔离运行普通脚本时，另行构建离线镜像。
+
+备份恢复要一起保留 chipflow/agent.key、chipflow/agents 下的资源和记录，以及 Coze 文件存储中的 skill-artifacts。历史下载链接依赖同一个 Coze 用户、空间和技能 ID。不要将密钥加入代码仓库。

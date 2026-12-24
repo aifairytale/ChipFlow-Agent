@@ -5,8 +5,8 @@ import textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAME = "ChipFlow_Badge_Design"
-DESC = "提示符徽章｜需求与接口规划、贴片候选核验、本地 Agent 与 EDA 设计预检。仅提交候选工程，不能代替制造签核。"
+NAME = "ChipFlow_A2A_Review"
+DESC = "提示符徽章｜需求与接口规划、贴片候选核验、外部 A2A Agent 评审。仅提交候选工程，不能代替制造签核。"
 START, MODEL, STOCK, AGENT, CHECK, END = "100001", "110001", "120001", "130001", "140001", "900001"
 
 
@@ -41,16 +41,16 @@ def literal(key, x):
     )
 
 
-def graph(model="100002", model_name="DeepSeek Flash"):
+def graph(model="100002", model_name="DeepSeek Flash", resource=""):
     nodes, notes, edges = [], [], []
 
     def add(idx, typ, title, body, ins=None, out=None, seconds=0):
-        icon = {1: "start", 2: "end", 3: "llm", 5: "code"}[typ]
+        icon = {1: "start", 2: "end", 3: "llm", 5: "code", 905: "code"}[typ]
         data = dict(
             nodeMeta=dict(
                 icon=f"default_icon/workflow_icon/icon-{icon}.jpg",
                 title=title,
-                subTitle={1: "开始", 2: "结束", 3: "大模型", 5: "代码"}[typ],
+                subTitle={1: "开始", 2: "结束", 3: "大模型", 5: "代码", 905: "外部 Agent"}[typ],
                 description=body[0],
             )
         )
@@ -85,7 +85,7 @@ def graph(model="100002", model_name="DeepSeek Flash"):
         "开始",
         [
             "输入｜input 为完整的自然语言硬件需求。",
-            "agent 可填 codex 或 dsh，空值默认 codex。",
+            "提交前确认允许将需求和分析结果发送给绑定的 A2A 服务。",
             "输出｜原文保留到工程记录。每次执行创建独立候选，不修改已接受工程。",
         ],
         out=[
@@ -94,9 +94,6 @@ def graph(model="100002", model_name="DeepSeek Flash"):
                 type="string",
                 required=True,
                 description="设计需求，包含型号、接口、板框、供电及工艺",
-            ),
-            dict(
-                name="agent", type="string", required=False, description="外部执行器 codex（默认）或 dsh"
             ),
         ],
     )
@@ -158,54 +155,28 @@ def graph(model="100002", model_name="DeepSeek Flash"):
         120,
     )
     code(
-        AGENT,
-        "外部 Agent · DSH / Codex",
-        [
-            "输入｜原文、agent、系统方案、接口、风险及库存。",
-            "运行｜后端 ExternalAgent 通过本机任务目录调用所选 Agent，由 lceda-pro 建立工程并执行客户端 DRC。画布沿用代码表单。",
-            "输出｜task_id、state、artifact。不得删除首行节点标记。",
-        ],
-        [
-            ref(START, "input"),
-            ref(START, "agent"),
-            *[ref(MODEL, k) for k in ("architecture", "interfaces", "risks")],
-            ref(STOCK, "inventory"),
-        ],
-        ["task_id", "state", "artifact"],
-        "agent_form.py",
-        1230,
-    )
-    final = ["status", "summary", "task_id", "agent", "evidence", "issues", "artifacts"]
-    code(
         CHECK,
-        "核验候选 · 提交评审",
-        [
-            "输入｜外部任务状态、候选文件索引、原始需求和库存证据。",
-            "输出｜status、summary、task_id、agent、evidence、issues、artifacts。",
-            "failed 表示执行异常，needs_human 表示需要评审。独立记录构建结果、同步后的网表、客户端 DRC 和缺料，禁止自动签核。",
-        ],
-        [
-            ref(START, "input"),
-            ref(STOCK, "inventory"),
-            *[ref(AGENT, k) for k in ("task_id", "state", "artifact")],
-        ],
-        final,
-        "verify.py",
-        60,
+        "整理 A2A 任务",
+        ["将需求、方案和库存整理为任务文本。请确认这些内容允许发给外部服务。"],
+        [ref(START, "input"), *[ref(MODEL, k) for k in ("architecture", "interfaces", "risks")],
+         ref(STOCK, "inventory")],
+        ["task"], "prepare.py", 30,
+    )
+    import re
+
+    if resource and not re.fullmatch("[0-9a-f]{32}", resource):
+        raise ValueError("Invalid A2A resource")
+    add(
+        AGENT, 905, "外部 Agent",
+        ["从资源库选择 A2A 服务。", "任务结果供评审使用。"],
+        dict(externalAgentId=resource, inputParameters=[ref(CHECK, "task")]),
+        outputs("text", "task_id", "status"), 1230,
     )
     add(
-        END,
-        2,
-        "结束",
-        [
-            "返回｜评审结论、问题、证据、产物相对路径、系统方案和接口。",
-            "按 task_id 在本机工程根目录定位候选。库存和工程报告随任务保存。",
-            "注意｜工作流执行成功与板卡验收通过是两个状态。",
-        ],
-        dict(
-            terminatePlan="returnVariables",
-            inputParameters=[ref(CHECK, k) for k in final]
-            + [ref(MODEL, "architecture"), ref(MODEL, "interfaces")],
-        ),
+        END, 2, "结束",
+        ["返回外部评审文本和任务状态。直接消息不含任务 ID。"],
+        dict(terminatePlan="returnVariables", inputParameters=[
+            ref(AGENT, k) for k in ("text", "task_id", "status")
+        ] + [ref(MODEL, "architecture"), ref(MODEL, "interfaces")]),
     )
     return dict(nodes=nodes + notes, edges=edges, versions={"loop": "v2"})

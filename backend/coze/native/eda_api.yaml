@@ -1,0 +1,78 @@
+openapi: 3.0.1
+info:
+  title: EasyEDA CLI
+  version: v1.0.0
+  description: 仅通过本地自定义工具执行受限的只读操作
+servers:
+  - url: https://chipflow.invalid
+paths:
+  /status:
+    post:
+      operationId: eda_status
+      summary: 读取本机 EDA CLI 版本，调用 doctor 诊断编辑器连接和版本匹配，不读取项目内容。
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+      responses:
+        "200":
+          description: 连接状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean, description: 诊断是否成功}
+                  version: {type: string, description: 本机 CLI 版本}
+                  connected: {type: boolean, description: 是否已连接}
+                  version_match: {type: boolean, description: 编辑器版本是否匹配}
+  /docs:
+    post:
+      operationId: eda_docs
+      summary: 调用本机 EDA CLI 的 doc api 或 doc format 按关键词搜索文档，如 createBoard。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope, keyword]
+              properties:
+                scope: {type: string, enum: [api, format], description: 文档范围 api 或 format}
+                keyword: {type: string, description: API 类名、方法名或格式关键词}
+      responses:
+        "200":
+          description: 搜索结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean, description: 是否成功}
+                  total: {type: integer, description: 匹配数}
+                  result: {type: string, description: 前 12 条结果}
+  /validate:
+    post:
+      operationId: eda_validate
+      summary: 使用本机 EDA CLI 校验完整 EPRJ3 源码文本的结构、引用及分组，不操作已有工程。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: {type: string, description: 完整的源码文本，不能传本机文件路径}
+      responses:
+        "200":
+          description: 校验结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean, description: 校验通过}
+                  result: {type: string, description: 校验结果及错误明细}

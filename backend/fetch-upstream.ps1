@@ -8,6 +8,7 @@ $base = Join-Path $root 'upstream\easyeda'
 $repos = [ordered]@{
     'easyeda-eprj3-skill' = '93c2598e19ca433f833a32ad727aaaf3543c37ac'
     'easyeda-client-cli' = '5452c638fca802ea29e27277479a56d869feb10a'
+    'easyeda-cli-skill' = '0bbcd31e0903db6b4ca2db35129d8a68fea27bb0'
     'easyeda-format-skill' = 'dd668f5ba5148365c89df0b45d5afc5e60ce8404'
     'easyeda-api-skill' = '0a4d671b3df9bcb5c305d32cca30452854be6697'
 }
