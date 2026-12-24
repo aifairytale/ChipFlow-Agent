@@ -27,6 +27,7 @@ class Desktop:
         if not (self.space and self.space.isdigit() and self.user and self.user.isdigit()
                 and args.native_python.is_file() and args.node.is_file()):
             raise ValueError("Set Windows Python, Node, Studio user and space")
+        self.has_eda = bool(args.eda_cli)
         self.policy = load_rules(args.policy)
         self.config = dict(user=self.user, space=self.space, rules=self.policy, pid=os.getpid())
         self.command = [str(args.native_python), "-I", "-B", windows(Path(__file__).with_name("windows_runtime.py")),
@@ -36,6 +37,16 @@ class Desktop:
             self.command.extend(["--powershell", windows(args.powershell)])
         if args.eda_cli:
             self.command.extend(["--eda", windows(args.eda_cli)])
+
+    def invoke_cli(self, req):
+        # Only called by the trusted controller, after stripping caller-provided grants.
+        check_scope(req, self.user, self.space)
+        packet = json.dumps({"operation": "plugin_cli", "request": req}, ensure_ascii=False).encode() + b"\n"
+        proc = subprocess.run(self.command, cwd=self.cwd, input=packet, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=1260)
+        if proc.returncode or not 0 < len(proc.stdout) <= 12 << 20:
+            raise RuntimeError("本机 CLI 执行器未返回有效回执")
+        return json.loads(proc.stdout)
 
     def invoke(self, req, conn):
         check_scope(req, self.user, self.space)

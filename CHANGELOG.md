@@ -1,3 +1,10 @@
+# 2026-12-24 · EasyEDA CLI 与大模型节点工具管理
+
+- [EasyEDA CLI 插件 986](backend/coze/native/EASYEDA_CLI.md) 提供 18 个规范工具和 3 个兼容入口，按 7 个类别组织。保留 `cli_detect`，支持 Windows 本机执行和权限校验。
+- 大模型节点独立绑定 Skill 和 Plugin，优先调用已选插件工具。未绑定插件时，`skill_run` 可在授权范围内兜底。外部 Agent 保留原有执行方式。
+- 工具选择窗口支持全部添加和按类别添加。节点侧栏按插件、类别、工具三级折叠，各级垃圾桶图标只解除对应范围的绑定。分类规则见 [plugin-groups.json](backend/coze/native/plugin-groups.json)。
+- 修复严格文件权限下发布的前端静态资源可能无法被 Nginx 读取的问题。验收记录见 [测试说明](backend/coze/native/acceptance/README.md)。
+
 # 2026-12-24 · Coze Studio 0.5.1 集成更新
 
 - 外部 Agent 接入 Codex 和项目独立安装的 DSH，替换旧桥接服务。DSH 支持系统提示词、思考强度、权限预设和自定义工具，默认低强度、自动执行，联网由用户选择。详见 [DSH 配置](backend/coze/native/DSH.md)。

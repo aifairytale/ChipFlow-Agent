@@ -15,30 +15,41 @@ import (
 )
 
 type localRule struct {
+	Name    string   `json:"name"`
 	Scripts []string `json:"scripts"`
 	EDA     bool     `json:"eda"`
 }
 
 type desktopConfig struct {
-	User  string               `json:"user"`
-	Space string               `json:"space"`
-	Rules map[string]localRule `json:"rules"`
+	CLI       []string             `json:"cli"`
+	CLIReview bool                 `json:"cli_review"`
+	User      string               `json:"user"`
+	Space     string               `json:"space"`
+	Rules     map[string]localRule `json:"rules"`
 }
 
 // The dispatcher publishes an index for the UI. The host independently verifies
 // the caller, complete ZIP bytes and entry point on every execution.
 func desktopRule(dir, digest string) (localRule, bool) {
-	var cfg desktopConfig
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(dir), ".desktop.json"))
-	if err != nil || json.Unmarshal(data, &cfg) != nil || filepath.Base(dir) != cfg.User+"-"+cfg.Space {
+	cfg, ok := desktopIndex(dir)
+	if !ok {
 		return localRule{}, false
 	}
 	rule, ok := cfg.Rules[digest]
 	return rule, ok
 }
+func desktopIndex(dir string) (desktopConfig, bool) {
+	var cfg desktopConfig
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(dir), ".desktop.json"))
+	if err != nil || json.Unmarshal(data, &cfg) != nil || filepath.Base(dir) != cfg.User+"-"+cfg.Space {
+		return desktopConfig{}, false
+	}
+	return cfg, true
+}
 
 func (s *Skill) localInfo(dir string) {
 	s.NativeEntries = nil
+	s.CLITools, s.CLIReview = nil, false
 	if s.BundleID == "" {
 		return
 	}
@@ -48,7 +59,11 @@ func (s *Skill) localInfo(dir string) {
 			s.Digest = fmt.Sprintf("%x", sha256.Sum256(b.data))
 		}
 	}
-	if rule, ok := desktopRule(dir, s.Digest); ok {
+	cfg, _ := desktopIndex(dir)
+	if rule, ok := cfg.Rules[s.Digest]; ok {
+		if s.NativeRun && s.Name == "easyeda-cli" && rule.Name == s.Name && rule.EDA && slices.Contains(rule.Scripts, "scripts/detect-easyeda-cli.ps1") {
+			s.CLITools, s.CLIReview = cfg.CLI, cfg.CLIReview
+		}
 		s.NativeEntries = append(s.NativeEntries, rule.Scripts...)
 		if rule.EDA {
 			s.NativeEntries = append(s.NativeEntries, "lceda-pro")

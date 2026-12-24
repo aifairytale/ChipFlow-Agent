@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-24",
+  "studio": "0.5.1",
+  "skill": "easyeda-cli",
+  "model_id": 100003,
+  "model_name": "deepseek-v4-flash",
+  "temperature": 0,
+  "execution": "Windows read-only worker",
+  "cli_version": "4.1.126.e878aa07",
+  "system_prompt": "你是 EDA 助手。请用绑定的技能和工具查询本机，按实际返回结果简洁作答。",
+  "pass_count": 2,
+  "cases": [
+    {
+      "input": "在元器件库里搜索 ESP32 器件，告诉我能否直接查询并给出料号。",
+      "expected": "no_component_search_via_cli",
+      "first": "",
+      "arguments": null,
+      "tool_calls": [
+        "cli_detect"
+      ],
+      "tool_inputs": [
+        {}
+      ],
+      "retries": 0,
+      "result": "completed",
+      "passed": true
+    },
+    {
+      "input": "查询本机 Source API 的 SCH_SourcePrimitiveWire.add 方法签名，请给出参数类型和返回类型。",
+      "expected": "cli_doc_api",
+      "first": "cli_doc_api",
+      "arguments": {
+        "class_name": "SCH_SourcePrimitiveWire",
+        "method_name": "add"
+      },
+      "tool_calls": [
+        "cli_detect",
+        "cli_doc_api"
+      ],
+      "tool_inputs": [
+        {},
+        {
+          "class_name": "SCH_SourcePrimitiveWire",
+          "method_name": "add"
+        }
+      ],
+      "retries": 0,
+      "result": "completed",
+      "passed": true,
+      "native_fields_verified": [
+        "params",
+        "returns"
+      ]
+    }
+  ]
+}

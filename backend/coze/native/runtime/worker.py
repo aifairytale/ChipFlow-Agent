@@ -14,6 +14,8 @@ import threading
 import time
 
 from desktop import Desktop, publish
+from cli_jobs import CLIJobs
+from cli_contract import TOOLS
 
 IMAGE = "chipflow/skills:1"
 MAX_INPUT = 25 << 20
@@ -137,6 +139,10 @@ class Handler(socketserver.StreamRequestHandler):
                     raise ValueError("未启用 Windows 本机运行环境")
                 with EDA_SLOT:
                     answer = self.server.desktop.invoke(req, self.connection)
+            elif isinstance(op, str) and op.startswith("cli_"):
+                if not self.server.cli:
+                    raise ValueError("未启用本机 CLI 插件")
+                answer = self.server.cli.handle(req)
             elif op == "ping":
                 answer = dict(ok=True, runtime=IMAGE)
             else:
@@ -149,7 +155,7 @@ class Handler(socketserver.StreamRequestHandler):
             answer = {"error": str(exc)[:300]}
         except Exception as exc:
             answer = {"error": "本机执行失败 " + type(exc).__name__}
-        print(str(op)[:24] if op in ("sandbox", "native", "native_probe", "eda_status", "eda_docs", "eda_validate", "ping") else "invalid",
+        print(str(op)[:24] if op in TOOLS or op in ("cli_poll", "cli_finish", "sandbox", "native", "native_probe", "eda_status", "eda_docs", "eda_validate", "ping") else "invalid",
               "failed" if answer.get("error") or answer.get("exit_code") else "complete",
               round(time.monotonic()-started, 2), flush=True)
         self.wfile.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
@@ -203,6 +209,7 @@ def main():
     with Server(str(sock), Handler) as server:
         server.binary, server.temp, server.owner = args.eda_cli, args.temp, args.eda_user
         server.desktop = desktop
+        server.cli = CLIJobs(desktop, args.directory.parent / "eda-cli", EDA_SLOT) if desktop else None
         manifest = args.directory / ".desktop.json"
         if desktop:
             publish(manifest, desktop.config)
@@ -217,6 +224,8 @@ def main():
         finally:
             sock.unlink(missing_ok=True)
             manifest.unlink(missing_ok=True)
+            if server.cli:
+                server.cli.close()
 
 
 if __name__ == "__main__":

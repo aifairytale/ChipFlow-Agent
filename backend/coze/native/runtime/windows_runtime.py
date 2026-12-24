@@ -215,6 +215,16 @@ def main():
     parser.add_argument("--policy", type=Path, required=True)
     opt = parser.parse_args()
     req = json.loads(sys.stdin.buffer.readline(25 << 20))
+    if req.get("operation") == "plugin_cli":
+        from cli_windows import Editor, redact
+        try:
+            with desktop_access(True, None):
+                return Editor(req["request"], opt.eda, opt.powershell).execute()
+        except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+            op = req["request"]["operation"]
+            state = "unknown" if op in ("cli_open", "cli_invoke") else "failed"
+            return dict(ok=False, error=redact(str(exc)[:300]) if isinstance(exc, ValueError) else type(exc).__name__,
+                        execution_state=state)
     if req.get("operation") == "native_probe":
         return probe(opt.node, opt.eda)
     if req.get("operation") != "native":

@@ -1,0 +1,11 @@
+{
+  "986": {
+    "安装与诊断": ["cli_detect", "cli_doctor", "cli_mode_query"],
+    "命令与文档": ["cli_help", "cli_search", "cli_doc_api", "cli_doc_format", "cli_doc_external"],
+    "工程与会话": ["cli_open", "cli_session_list", "cli_session_close", "cli_functions"],
+    "格式校验": ["cli_format_validate"],
+    "脚本执行": ["cli_invoke"],
+    "客户端管理": ["cli_activate", "cli_stop", "cli_session_abort", "cli_mode_switch"],
+    "旧版兼容": ["eda_status", "eda_docs", "eda_validate"]
+  }
+}

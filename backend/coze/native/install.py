@@ -236,7 +236,7 @@ type pluginProductMeta struct {""")
     if err = yaml.Unmarshal(chipflowEDAMeta,&local);err!=nil{return err}
     for _,item:=range pluginsMeta{
         if item.PluginID==986{return fmt.Errorf("reserved EasyEDA plugin id 986 is already used")}
-        for _,t:=range item.Tools{if t.ToolID>=9860001 && t.ToolID<=9860003{return fmt.Errorf("reserved EasyEDA tool id is already used")}}
+        for _,t:=range item.Tools{if t.ToolID>=9860001 && t.ToolID<=9860021{return fmt.Errorf("reserved EasyEDA tool id is already used")}}
     }
     pluginsMeta=append(pluginsMeta,local...)
     pluginProducts = make(map[int64]*PluginInfo, len(pluginsMeta))""")
@@ -292,3 +292,6 @@ src=src.replace("getModelByID(ctx context.Context, modelID int64)", "getModelByI
 getter.write_text(src.replace("if providerDisabled(m) { return nil", "if len(duringSync)==0 && providerDisabled(m) { return nil"))
 sync_file=mgr/"deprecate_model_get.go"
 sync_file.write_text(sync_file.read_text().replace("c.getModelByID(ctx, old.ID)", "c.getModelByID(ctx, old.ID, true)"))
+
+from install_cli import install_cli
+install_cli(domain,llm,load,callbacks)

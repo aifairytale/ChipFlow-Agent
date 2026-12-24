@@ -27,6 +27,10 @@ def library_script():
     js = js.replace(b"__CODEX_APP_ICON__",b"data:image/png;base64,"+base64.b64encode(Path(__file__).with_name("codex.png").read_bytes()))
     js = js.replace(b"__DSH_APP_ICON__",b"data:image/svg+xml;base64,"+base64.b64encode(Path(__file__).with_name("dsh.svg").read_bytes()))
     js = js.replace(b"/* providers */",provider_script().encode())
+    groups = Path(__file__).with_name("plugin-groups.js").read_bytes()
+    config = json.loads(Path(__file__).with_name("plugin-groups.json").read_text(encoding="utf8"))
+    groups += b"\nconst ToolGroups=createToolGroups("+json.dumps(config).encode()+b");\n"
+    js = js.replace(b"/* plugin groups */",groups)
     notices = Path(__file__).with_name("preview-licenses.txt").read_bytes().replace(b"*/", b"* /")
     vendor = Path(__file__).with_name("preview-vendor.js").read_bytes()
     return b"/*!"+notices+b"*/\n"+vendor+b"\n"+js
@@ -71,7 +75,7 @@ def main():
     if key.stat().st_size != 32:
         raise RuntimeError("Invalid key")
     webroot = "/usr/share/nginx/html"
-    from web_node import node_mounts
+    from web_node import node_mounts, write_web_asset
     chunks = node_mounts(versions, webroot)
     js = library_script()
     suffix = hashlib.sha256(js).hexdigest()[:12]
@@ -86,8 +90,8 @@ def main():
         raise ValueError("Unexpected Coze index")
     index = index.replace("</body>", f'<script src="/{filename}"></script></body>')
     page = versions / ("index-" + suffix + ".html")
-    page.write_text(index)
-    (versions / filename).write_bytes(js)
+    write_web_asset(page, index.encode("utf8"))
+    write_web_asset(versions / filename, js)
     admin_target="/app/resources/conf/admin/index.html"
     admin_source=root.parent / "backend/conf/admin/index.html"
     admin_html=admin_page(admin_source.read_text(encoding="utf8")).encode()

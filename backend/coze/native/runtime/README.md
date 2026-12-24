@@ -1,8 +1,14 @@
 # Studio Skills 与 Windows 本机运行
 
-在工作流节点的「技能」里绑定资源库中的技能即可。大模型节点沿用现有的工具调用循环。本机 Codex 由 A2A 服务加载同一份平台技能。无需新建节点，也无需给它们另加 EasyEDA CLI 工具插件。
+在工作流节点的「技能」里绑定资源库中的技能即可。大模型节点沿用现有的工具调用循环。本机 Codex 由 A2A 服务加载同一份平台技能。如需大模型调用 EasyEDA CLI 插件，在「工具」中另行勾选。
 
 本机外部 Agent 也可选择 [Coze 专属 DSH](../DSH.md)。需要访问客户端时选择「标准」或在「自定义」中选择「工作区读写」并开启「技能加载」和「本机运行」，并绑定已授权技能。
+
+## 使用 EasyEDA CLI 工具
+
+大模型节点通过「工具」手动绑定插件，可另选官方 `easyeda-cli` 技能。资源库的「运行环境」只显示本机授权范围。先用 `cli_detect` 探测安装，或传 `doctor=true` 同时检查连接。工作流插件节点可单独选择工具。选择了手动子集时，大模型仅使用该子集内有权限的命令。
+
+脚本执行使用 `cli_invoke`。生成的编辑器 JS 可以先用大模型节点的 `skill_files` 保存为本次工作流的产物，再传 `code_file`。默认仅开放固定只读脚本。会话归属、审批、文件限制和超时恢复参见 [EasyEDA CLI 使用与发布](../EASYEDA_CLI.md)。下方 `easyeda-eprj3` 和本机 Codex 示例仍沿用各自既有的路径。
 
 ## 先做一次连接检查
 
@@ -112,7 +118,7 @@ Studio 的历史产物仅限同一用户、空间和技能，保留最近 30 次
 | easyeda-eprj3 的 build.js | 使用系统库时连 --plan 也会调用客户端。完整构建还可能涉及导入和编辑器检查 |
 | 已授权的 eda.js 子命令 | 可请求 doctor、search、pins、netlist、sch-drc、screenshot、pour、route。依赖客户端版本和工程状态，入口授权不代表所有操作都已实测 |
 
-「工具 → 探索工具 → EasyEDA CLI」中的 eda_status、eda_docs、eda_validate 仍保留，可用于只查询连接、文档和单文件格式。Windows 本机技能无需依赖这三项。CLI 查询只允许 doctor、帮助、mode query、文档搜索和格式校验。校验检查内层 `value.ok`，外层调用成功并不保证文件有效。包内校验、编辑器单文件格式检查、工程级 ERC/DRC 和生产复核覆盖范围各不相同。
+「工具 → 探索工具 → EasyEDA CLI」中的 eda_status、eda_docs、eda_validate 仍保留，可用于只查询连接、文档和单文件格式。Windows 本机技能无需依赖这三项。这里通过 `skill_run` 直接运行 `lceda-pro` 的旧入口只允许 doctor、帮助、mode query、文档搜索和格式校验。新版 `cli_*` 工具采用单独的权限清单。校验检查内层 `value.ok`，外层调用成功并不保证文件有效。包内校验、编辑器单文件格式检查、工程级 ERC/DRC 和生产复核覆盖范围各不相同。
 
 ## 回归验证
 

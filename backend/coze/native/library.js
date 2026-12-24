@@ -259,5 +259,6 @@
   /* external-agent-picker */
   /* skills */
   /* providers */
-  window.ChipFlowLibrary={ModelGroups,providerConfig,providerRows,agentAction,sessionManager,skillTabs,SkillPane,SkillBlock,skillConfig,skillRows,config,resources,Status,chooseAgent,iconFor,NodeLogo};
+  /* plugin groups */
+  window.ChipFlowLibrary={ToolGroups,ModelGroups,providerConfig,providerRows,agentAction,sessionManager,skillTabs,SkillPane,SkillBlock,skillConfig,skillRows,config,resources,Status,chooseAgent,iconFor,NodeLogo};
 })();

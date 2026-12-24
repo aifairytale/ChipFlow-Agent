@@ -2,6 +2,34 @@
 
 使用 Coze Studio 0.5.1、Go 1.24 和现有 Compose 部署。激活脚本针对本机的 coze-server 和 coze-web 两个服务，要求已有 docker-compose.override.yml。请在没有运行中任务时激活。
 
+## EasyEDA CLI 插件 986
+
+本构建包含 EasyEDA CLI 的 18 个规范工具及原来的 3 个兼容入口。模型节点在「工具」中选择 EasyEDA CLI 的具体操作。技能独立绑定，旧节点如需插件须手动补选。工作流也可以单独使用插件节点。详见[工具清单、文件接口和本机审核](coze/native/EASYEDA_CLI.md)。
+
+更新前核对当前服务版本、工作流状态及 WSL 的 `chipflow/eda-cli/` 任务状态。在 Windows 的仓库根执行 `& .\backend\coze\native\start-runtime.ps1 -StatusOnly`，确认哪个执行器正在服务。执行器更新生效需要重启对应 Skills worker，单独更换 Go 二进制不会更新运行中的 Worker。首次部署先按以下配置启用只读工具，确认后按需开放会话及预审脚本。已有授权文件需保留并复核。
+
+```bash
+# WSL，在构建前备份，以下变量对应下文部署目录
+COZE_ROOT=/opt/ai-local/coze-studio-0.5.1
+(
+set -euo pipefail
+umask 077
+mkdir -p "$COZE_ROOT/chipflow/eda-cli"
+BACKUP=$(mktemp -d "$COZE_ROOT/chipflow/pre-cli-XXXXXXXX")
+cp "$COZE_ROOT/docker/docker-compose.override.yml" "$BACKUP/override.yml"
+docker exec coze-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --no-tablespaces opencoze workflow_draft' > "$BACKUP/workflow_draft.sql"
+test -s "$BACKUP/workflow_draft.sql"
+POLICY="$COZE_ROOT/chipflow/eda-cli/access.json"
+if test -e "$POLICY"; then
+  cp "$POLICY" "$BACKUP/access.json"
+else
+  printf '%s\n' '{"enabled":true,"levels":["read"],"interactive_review":false}' > "$POLICY"
+fi
+)
+```
+
+备份包含用户草稿或部署设置，放在私有目录内，禁止提交到仓库。当前客户端授权不足时，仍可通过 `runtime/start-skills.ps1 -StudioUser <账号> -Space <空间>` 单独启动不带 `-EdaCLI` 的 Skills 执行器，执行 `cli_detect`。如已有同一路径的运行进程，请先等待任务结束并正常停用旧执行器。日常一体化启动继续使用已配置的 `start-runtime.ps1`。
+
 ## 构建和加载后端
 
 在 WSL 的仓库根目录运行下列命令。将 COZE_ROOT 指到实际 Compose 安装根目录。构建目录位于 WSL 文件系统。首次编译会占用较多内存、磁盘与时间，安装前准备好可靠的 Go 模块网络。由 Go 校验 go.sum，保持 `-mod=readonly`。
@@ -18,7 +46,13 @@ echo 'd82effac5d334abe2c206a1c14fa6e8eecfc035a036ff96035f07d2420f660a5  coze.tar
 tar -xzf coze.tar.gz
 go version
 bash "$CF/backend/coze/native/build.sh" "$BUILD/coze-studio-0.5.1" "$BUILD/opencoze"
-python3 "$CF/backend/coze/native/activate.py" "$COZE_ROOT/docker" "$BUILD/opencoze"
+# 本机 Compose 使用 Milvus。冷启动前确认依赖可用，避免新旧版同时因依赖超时而退出。
+for name in coze-milvus coze-etcd coze-mysql coze-redis coze-minio coze-elasticsearch coze-nsqd; do
+  test "$(docker inspect --format '{{.State.Health.Status}}' "$name")" = healthy
+done
+docker exec coze-milvus curl -fsS http://localhost:9091/healthz
+# 新的公开页面与脚本需要允许容器内 nginx 读取。凭据和备份由激活脚本单独限制权限。
+(umask 022 && python3 -B "$CF/backend/coze/native/activate.py" "$COZE_ROOT/docker" "$BUILD/opencoze")
 ```
 
 

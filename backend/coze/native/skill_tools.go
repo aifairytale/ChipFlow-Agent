@@ -14,9 +14,10 @@ import (
 
 // IDs come from the node, never from model arguments. Resolve the owner at invocation time.
 type skillTool struct {
-	remote bool
-	ids    []string
-	info   *schema.ToolInfo
+	cliGate *cliModel
+	remote  bool
+	ids     []string
+	info    *schema.ToolInfo
 }
 
 func (t *skillTool) Info(context.Context) (*schema.ToolInfo, error) { return t.info, nil }
@@ -53,6 +54,9 @@ func SkillTools(ids []string, remote ...bool) []tool.BaseTool {
 		}}},
 		"outputs": array("Optional relative paths to collect. Folders returned as ZIP. Default: contents of outputs/."),
 	})
+	if len(remote) == 0 || !remote[0] {
+		tools[len(tools)-1].(*skillTool).info.Desc += " 优先使用已绑定的对应插件工具。未配置对应插件时才用 skill_run 兜底，仅限已授权入口。不要绕过插件拒绝、超时或审核。"
+	}
 	return tools
 }
 func (t *skillTool) InvokableRun(ctx context.Context, args string, opts ...tool.Option) (string, error) {
@@ -77,6 +81,8 @@ func (t *skillTool) call(ctx context.Context, uid, space int64, args string) (an
 		Query   string      `json:"query"`
 		Scripts bool        `json:"scripts"`
 		Offset  int         `json:"offset"`
+		SaveAs  string      `json:"save_as"`
+		Content string      `json:"content"`
 		externalagents.SkillCommand
 	}
 	if err := json.Unmarshal([]byte(args), &q); err != nil {
@@ -85,6 +91,15 @@ func (t *skillTool) call(ctx context.Context, uid, space int64, args string) (an
 	i, err := strconv.Atoi(strings.TrimSpace(q.Skill.String()))
 	if err != nil || i < 1 || i > len(t.ids) {
 		return nil, fmt.Errorf("use the numeric index of a bound skill, 1..%d", len(t.ids))
+	}
+	if q.SaveAs != "" || q.Content != "" {
+		if t.remote || t.info.Name != "skill_files" || q.Query != "" || q.Offset != 0 || q.Scripts {
+			return nil, fmt.Errorf("不支持的文件操作")
+		}
+		return externalagents.CurrentCLI(ctx).StageCLIFile(ctx, t.ids[i-1], q.SaveAs, q.Content)
+	}
+	if !t.remote && t.cliGate != nil && t.info.Name == "skill_run" && (q.Script == "lceda-pro" || q.Script == "easyeda-pro" || q.Script == "scripts/detect-easyeda-cli.ps1") && (t.cliGate.explicit || externalagents.CurrentCLI(ctx).Official(t.ids)) {
+		return nil, fmt.Errorf("本任务的 CLI 操作只能通过已授权的 EasyEDA CLI 工具执行，请使用 cli_detect 或相应的 cli_* 工具")
 	}
 	return externalagents.SkillAction(ctx, uid, space, t.info.Name, externalagents.SkillRequest{
 		Skill: externalagents.Skill{ID: t.ids[i-1]}, Remote: t.remote, Query: q.Query, Offset: q.Offset, Scripts: q.Scripts, Path: q.Path, Run: q.SkillCommand,

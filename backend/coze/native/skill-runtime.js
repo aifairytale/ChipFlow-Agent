@@ -43,6 +43,7 @@ async function mountRuntime(d,id,space,info,draft=null,initial='browse'){
     <div class="cf-env-title"><h3>${native?'Windows 本机执行器':'隔离执行器'}</h3><button id="check-environment" class="neutral">检测环境</button></div>
     <div id="env-result" aria-live="polite"></div>
     <small>检测使用独立的内置脚本，只检查解释器、依赖及运行环境。技能包不会参与检测。</small>
+    <section id="cf-cli-tools" hidden></section>
     <h3>包内依赖清单</h3>
     <div id="manifests"></div>
     <small>导入时不会安装第三方依赖。缺少依赖时，请先核对来源并更新运行环境。</small>
@@ -63,6 +64,19 @@ async function mountRuntime(d,id,space,info,draft=null,initial='browse'){
     const child=document.createElement(tag);
     child.className=cls;child.textContent=text;parent.append(child);return child;
   };
+  if (!draft && native && Array.isArray(info.cli_tools) && info.cli_tools.length) {
+    const granted=info.cli_tools.filter(name=>typeof name==='string'&&/^cli_[a-z_]+$/.test(name));
+    if (granted.length) {
+      const section=$('#cf-cli-tools');
+      section.hidden=false;
+      el(section,'h3','EasyEDA CLI · '+granted.length+' 个已授权工具');
+      el(section,'p','下列工具是本机授权范围。绑定技能不会添加插件，请在大模型节点的「工具」中单独选择 EasyEDA CLI 及所需工具。');
+      el(section,'pre',granted.join('  '));
+      if(granted.includes('cli_invoke')){
+        el(section,'small',info.cli_review?'自定义脚本须经本机逐次审核。':'当前仅允许已预审的只读脚本。');
+      }
+    }
+  }
   const size=n=>n<1024?n+' B':(n/1024).toFixed(1)+' KB';
   const link=$('nav a');
   link.href='/api/chipflow/skill_download?'+new URLSearchParams({space,id});

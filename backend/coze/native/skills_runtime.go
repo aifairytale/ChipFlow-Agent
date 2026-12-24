@@ -2,6 +2,7 @@ package externalagents
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -43,11 +44,14 @@ type skillBlob struct {
 	Unpack bool   `json:"unpack,omitempty"`
 }
 type SkillResultFile struct {
+	Artifact string `json:"artifact_id,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
 	Name     string `json:"name"`
 	Size     int    `json:"size"`
 	Download string `json:"download"`
 }
 type SkillResult struct {
+	Task    int64             `json:"task_id,omitempty,string"`
 	Runtime string            `json:"runtime,omitempty"`
 	ID      string            `json:"id"`
 	Script  string            `json:"script"`
@@ -257,6 +261,10 @@ func runSkill(ctx context.Context, uid, space int64, dir string, s Skill, c Skil
 	start := time.Now()
 	result := &SkillResult{ID: ID(), Script: c.Script, Started: start.UnixMilli(), Exit: -1, Files: []SkillResultFile{}}
 	result.Runtime = op
+	scope := CurrentCLI(ctx)
+	if scope.valid() && scope.User == uid && scope.Space == space {
+		result.Task = scope.Task
+	}
 	raw, e := Dispatch(ctx, map[string]any{"operation": op, "user": fmt.Sprint(uid), "space": fmt.Sprint(space), "script": c.Script, "archive": b.data,
 		"root": b.root, "args": c.Args, "stdin": c.Stdin, "inputs": inputs, "outputs": c.Outputs})
 	result.Elapsed = time.Since(start).Milliseconds()
@@ -299,7 +307,12 @@ func runSkill(ctx context.Context, uid, space int64, dir string, s Skill, c Skil
 			return nil, errors.New("写入 Coze 文件存储失败")
 		}
 		link := fmt.Sprintf("/api/chipflow/skill_download?space=%d&id=%s&run=%s&file=%s", space, s.ID, result.ID, url.QueryEscape(file.Name))
-		result.Files = append(result.Files, SkillResultFile{Name: file.Name, Size: len(file.Data), Download: link})
+		f := SkillResultFile{Name: file.Name, Size: len(file.Data), Download: link}
+		if result.Task != 0 {
+			f.Artifact = ref(s.ID, result.ID, len(result.Files))
+			f.SHA256 = fmt.Sprintf("%x", sha256.Sum256(file.Data))
+		}
+		result.Files = append(result.Files, f)
 	}
 	mu.Lock()
 	defer mu.Unlock()

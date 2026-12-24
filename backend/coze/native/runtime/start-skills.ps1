@@ -31,6 +31,7 @@ if ($Space) {
     }
     $argv += @('--space',$Space,'--native-python',(ConvertTo-SkillsPath $Python),'--node',(ConvertTo-SkillsPath $Node),'--policy',(ConvertTo-SkillsPath $Policy))
 }
+if ($Space -and !$EdaCLI) { $argv += @('--eda-user',$StudioUser) }
 if ($EdaCLI) {
     if ($StudioUser -notmatch '^[1-9][0-9]{1,19}$' -or !(Test-Path -LiteralPath $EdaCLI -PathType Leaf)) {
         throw 'Provide both -StudioUser and -EdaCLI to enable the native plugin'

@@ -103,6 +103,9 @@ func (c *Config) Build(ctx context.Context, ns *schema.NodeSchema, opts ...schem
 		if e != nil {
 			return nil, e
 		}
+		// Keep the task-scoped CLI inside Studio. External agents retain only
+		// their existing approved desktop routes and legacy read-only bindings.
+		tools = llm.ExternalTools(tools)
 		// Local Codex and DSH can still request normal plugins and workflows, but the
 		// Coze skill tooling is excluded from both discovery and dispatch.
 		r.pluginTools, r.pluginSpecs, e = toolset(ctx, tools)

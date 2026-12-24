@@ -3,7 +3,7 @@ import hashlib
 import subprocess
 from pathlib import Path
 
-CHUNKS = ("5752.82071ecb.js", "8462.afea01dd.js", "3986.fa7e878b.js", "7830.fe28ce7d.js", "4769.1e24295f.js")
+CHUNKS = ("5752.82071ecb.js", "8462.afea01dd.js", "3986.fa7e878b.js", "7830.fe28ce7d.js", "4769.1e24295f.js", "1663.54c7c2a9.js", "5512.cffcca82.js", "7346.04f7bf5e.js", "7993.0525605a.js")
 
 
 def replace(src, old, new):
@@ -13,6 +13,31 @@ def replace(src, old, new):
 
 
 def patch(name, src):
+    # Preserve each native API row, its version checks and single-item actions.
+    panels = {CHUNKS[4]: ("ey","f","j","L"), CHUNKS[1]: ("eb","_","w","Z"),
+              CHUNKS[3]: ("e_","m","C","L")}
+    panels.update({n: ('ey','h','k','L') for n in CHUNKS[5:]})
+    if name in panels:
+        rows, plugin, visible, market = panels[name]
+        start = f'children:null=={rows}?void 0:{rows}.map(e=>'
+        src = replace(src,start,f'children:null=={rows}?void 0:window.ChipFlowLibrary.ToolGroups.panel({plugin},{rows},{visible}&&(!{market}||String({plugin}.id)==="986"),e=>')
+    if name == CHUNKS[0]:
+        # Render native leaf cards only for open categories. The external Agent
+        # uses the same renderer, with its existing flat row layout.
+        src = replace(src, 'o.map(e=>{var t,n,o,r=null==w?void 0:null===(t=w.plugin_detail_map)',
+                      'window.ChipFlowLibrary.ToolGroups.bound(O,e.external,f.workflowId+"/"+g.id,o,w,(e,cfTitle,cfRemove)=>{var t,n,o,r=null==w?void 0:null===(t=w.plugin_detail_map)')
+        # Reuse IconCozTrashCan and Tooltip from the native IconNameDescCard.
+        src = replace(src, 'setting:e.fc_setting,onChange:S(e)}))})}),null===(i=d.workflowFCParam)',
+                      'setting:e.fc_setting,onChange:S(e)}))})},{value:d,onChange:u,readonly:h,TrashIcon:V.dVD,Tooltip:R.u}),null===(i=d.workflowFCParam)')
+        # The grouped card has a persistent remove action. Suppress only its
+        # duplicate hover icon, keeping native params, copy and settings.
+        src = replace(src, 'title:i,pasteTitle:null==a?void 0:a.name',
+                      'title:cfTitle||i,pasteTitle:cfTitle||(null==a?void 0:a.name),className:cfTitle?"cf-bound-card":void 0,showDeleteBtn:!cfRemove')
+        src = replace(src, 'nameSuffix:l,readonly:d,className:c,descriptionTooltipPosition:"bottom"',
+                      'nameSuffix:l,readonly:d,className:c,showDeleteBtn:e.showDeleteBtn,descriptionTooltipPosition:"bottom"')
+        src = replace(src, 'children:C.content}', 'children:e.external?C.content:window.ChipFlowLibrary.ToolGroups.provider(O,C.content,{list:v?.pluginFCParam?.pluginList||[],check:(id,version)=>w.addApiCheck(id,version),isDraft:ty.rK,change:list=>c(tx.Plugin,list)})}')
+    if name in CHUNKS[5:]:
+        return src
     if name.startswith("index~0."):
         anchor='dataTestId:"layout_avatar_profile-settings"}'
         return replace(src,anchor,anchor+',{prefixIcon:(0,a.jsx)("svg",{width:"1em",height:"1em",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:1.8,strokeLinejoin:"round","aria-hidden":true,children:(0,a.jsx)("path",{d:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"})}),title:"管理后台",onClick:()=>window.open("/admin/#model-management","_blank","noopener"),dataTestId:"layout_avatar_admin"}')
@@ -125,6 +150,13 @@ const externalAgent=components=>createExternalAgent({...components,
     return replace(src, '[eM.nyy.JsonStringify]:rZ.s', '"905":rZ.s,[eM.nyy.JsonStringify]:rZ.s')
 
 
+def write_web_asset(path, data):
+    # Nginx workers read these public bind mounts as a non-root user.
+    # Keep the caller's umask in force for backups, keys and other files.
+    path.write_bytes(data)
+    path.chmod(0o644)
+
+
 def node_mounts(versions, webroot):
     directory = webroot + "/static/js/async/"
     mounts = []
@@ -137,10 +169,10 @@ def node_mounts(versions, webroot):
             original.write_bytes(contents)
         result = patch(name, original.read_text()).encode()
         dest = versions / ("node-" + hashlib.sha256(result).hexdigest()[:12] + "-" + name)
-        dest.write_bytes(result)
+        write_web_asset(dest, result)
         mounts.append(str(dest)+":"+directory+name+":ro")
     svg=Path(__file__).with_name("agent.svg").read_bytes()
     icon=versions/("agent-"+hashlib.sha256(svg).hexdigest()[:12]+".svg")
-    icon.write_bytes(svg)
+    write_web_asset(icon, svg)
     mounts.append(str(icon)+":"+webroot+"/cf-agent.svg:ro")
     return mounts

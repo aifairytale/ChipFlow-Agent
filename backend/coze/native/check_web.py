@@ -20,7 +20,7 @@ if __name__ == "__main__":
     parser.add_argument("--wsl", action="store_true", help="Check releases in WSL using Windows Node.js")
     args = parser.parse_args()
     subprocess.run(["node", "--test", str(Path(__file__).with_name("providers.test.cjs")),
-                    str(Path(__file__).with_name("node-ui.test.cjs"))], check=True)
+                    str(Path(__file__).with_name("plugin-groups.test.cjs")), str(Path(__file__).with_name("node-ui.test.cjs"))], check=True)
     check("library", library_script())
     admin_path=args.releases.parent.parent / 'backend/conf/admin/index.html'
     html=subprocess.check_output(["wsl.exe","-u","root","--exec","cat",admin_path.as_posix()]) if args.wsl else admin_path.read_bytes()
