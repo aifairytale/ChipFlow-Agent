@@ -2,7 +2,9 @@ package modelmgr
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
+	"html"
 	"strings"
 
 	"github.com/coze-dev/coze-studio/backend/api/model/admin/config"
@@ -36,6 +38,22 @@ func providerGroup(m *model.ModelInstance) string {
 		return m.Connection.BaseConnInfo.BaseURL
 	}
 	return ""
+}
+
+// OpenAI-compatible suppliers share the GPT driver. Keep their workflow
+// avatars consistent with the supplier picker even when using a custom gateway.
+func workflowProviderIcon(m *model.ModelInstance) string {
+	if m.Provider.ModelClass.String() == "GPT" {
+		id := compatible[strings.TrimRight(providerGroup(m), "/")]
+		for _, supplier := range compatibleProviders {
+			if id != "" && supplier.ID == id && supplier.Name != "" {
+				initial := html.EscapeString(string([]rune(supplier.Name)[0]))
+				svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#5854ea"/><text x="16" y="22" fill="white" text-anchor="middle" font-size="18">` + initial + `</text></svg>`
+				return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
+			}
+		}
+	}
+	return m.Provider.IconURL
 }
 
 // Split the existing, redacted admin response. Never serialize raw model rows here.

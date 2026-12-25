@@ -254,6 +254,14 @@
   }
  },
  "anthropic": {
+  "claude-opus-5-6": {
+   "context": 1000000,
+   "output": 128000,
+   "vision": true,
+   "tools": true,
+   "audio": false,
+   "video": false
+  },
   "claude-sonnet-4-6": {
    "context": 1000000,
    "output": 128000,

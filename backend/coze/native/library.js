@@ -260,5 +260,5 @@
   /* skills */
   /* providers */
   /* plugin groups */
-  window.ChipFlowLibrary={ToolGroups,ModelGroups,providerConfig,providerRows,agentAction,sessionManager,skillTabs,SkillPane,SkillBlock,skillConfig,skillRows,config,resources,Status,chooseAgent,iconFor,NodeLogo};
+  window.ChipFlowLibrary={ToolGroups,ModelGroups,ModelSync,LLMLogo,providerConfig,providerRows,agentAction,sessionManager,skillTabs,SkillPane,SkillBlock,skillConfig,skillRows,config,resources,Status,chooseAgent,iconFor,NodeLogo};
 })();

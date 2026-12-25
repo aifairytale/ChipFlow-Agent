@@ -8,16 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/coze-dev/coze-studio/backend/api/model/admin/config"
-	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/model"
-	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/query"
-	"golang.org/x/sync/singleflight"
-	"gorm.io/gorm/clause"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coze-dev/coze-studio/backend/api/model/admin/config"
+	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/model"
+	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/query"
+	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm/clause"
 )
 
 //go:embed model-catalog.json
@@ -143,8 +144,12 @@ type providerState struct {
 	Group    *string
 	Disabled bool
 	Pool     []byte
+	// A soft-deleted last model can hold the encrypted supplier pool until
+	// another model is added. Never expose this row as a callable model.
+	RetainedKey string `json:",omitempty"`
 }
 type providerView struct {
+	Current               string
 	URLs                  map[string]string
 	Verified, NextCheck   map[string]int64
 	Class, Endpoint, Icon string
@@ -155,6 +160,88 @@ type providerView struct {
 
 var providerLock sync.Mutex
 var invalidProvider = errors.New("供应商配置无效，请刷新后重试")
+var endpointChanged = errors.New("更换服务器或协议时，请重新输入 API Key")
+var duplicateKey = errors.New("该地址和密钥已存在，请选择已有密钥")
+
+func rowKey(m *model.ModelInstance) string {
+	b := m.Connection.BaseConnInfo
+	return (credential{Secret: b.APIKey, BaseURL: b.BaseURL}).id()
+}
+
+func editCredential(r ProviderChange, old credential, pool map[string]credential) (credential, error) {
+	old.Alias = strings.TrimSpace(r.Alias)
+	if old.Alias == "" || len(old.Alias) > 64 {
+		return credential{}, invalidProvider
+	}
+	if r.Action == "rename" {
+		return old, nil
+	}
+	base, err := credentialURL(r.Class, r.Endpoint, r.BaseURL)
+	if err != nil {
+		return credential{}, err
+	}
+	secret := strings.TrimSpace(r.Key)
+	if len(secret) > 4096 {
+		return credential{}, invalidProvider
+	}
+	if secret == "" {
+		if old.Secret != "" && base != old.BaseURL {
+			a, e1 := url.Parse(old.BaseURL)
+			b, e2 := url.Parse(base)
+			if e1 != nil || e2 != nil || a.Host == "" || !strings.EqualFold(a.Host, b.Host) || a.Scheme != b.Scheme {
+				return credential{}, endpointChanged
+			}
+		}
+		secret = old.Secret
+	}
+	if secret == "" && r.Class != "Llama" {
+		return credential{}, invalidProvider
+	}
+	if secret == old.Secret && base == old.BaseURL {
+		return old, nil
+	}
+	next := credential{Alias: old.Alias, Secret: secret, BaseURL: base}
+	if _, found := pool[next.id()]; found {
+		return credential{}, duplicateKey
+	}
+	return next, nil
+}
+
+func retainedKey(m *model.ModelInstance) string {
+	var ext struct{ Provider providerState }
+	if m.DeletedAt.Valid && json.Unmarshal([]byte(m.Extra), &ext) == nil {
+		return ext.Provider.RetainedKey
+	}
+	return ""
+}
+
+// Deletion revokes the model immediately, also for old workflow references
+// resolved via Unscoped. The API key must not remain on a deleted connection.
+func removeProviderModel(ctx context.Context, tx *query.Query, m *model.ModelInstance, group string, sealed []byte) error {
+	state := providerState{Disabled: true, Group: &group}
+	if len(sealed) > 0 {
+		state.Pool = sealed
+		state.RetainedKey = rowKey(m)
+	}
+	raw, err := json.Marshal(map[string]any{"Provider": state})
+	if err != nil {
+		return err
+	}
+	m.Extra = string(raw)
+	m.Connection.BaseConnInfo.APIKey = ""
+	q := tx.ModelInstance.WithContext(ctx)
+	if err = q.Save(m); err != nil {
+		return err
+	}
+	info, err := q.Where(tx.ModelInstance.ID.Eq(m.ID)).Delete()
+	if err != nil {
+		return err
+	}
+	if info.RowsAffected != 1 {
+		return invalidProvider
+	}
+	return nil
+}
 
 func providerDisabled(row *model.ModelInstance) bool {
 	var ext struct{ Provider providerState }
@@ -168,7 +255,7 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 	var out []providerView
 	err := query.Q.Transaction(func(tx *query.Query) error {
 		q := tx.ModelInstance.WithContext(ctx)
-		rows, err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Find()
+		rows, err := q.Unscoped().Where(tx.ModelInstance.DeletedAt.IsNull()).Or(tx.ModelInstance.Extra.Like("%\"RetainedKey\"%")).Clauses(clause.Locking{Strength: "UPDATE"}).Find()
 		if err != nil {
 			return err
 		}
@@ -176,6 +263,9 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 			class := p.ModelClass.String()
 			endpoints := map[string][]*model.ModelInstance{}
 			for _, m := range rows {
+				if m.DeletedAt.Valid && retainedKey(m) == "" {
+					continue
+				}
 				if m.Provider != nil && m.Provider.ModelClass == p.ModelClass && m.Connection != nil && m.Connection.BaseConnInfo != nil {
 					url := providerGroup(m)
 					endpoints[url] = append(endpoints[url], m)
@@ -210,9 +300,10 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 					view.Icon, _ = c.oss.GetObjectUrl(ctx, p.IconURI)
 				}
 				names := map[string]bool{}
+				var holder *model.ModelInstance
+				live := make([]*model.ModelInstance, 0, len(group))
 				for _, m := range group {
 					b := m.Connection.BaseConnInfo
-					names[b.Model] = true
 					var ext struct{ Provider providerState }
 					if m.Extra != "" && json.Unmarshal([]byte(m.Extra), &ext) != nil {
 						return invalidProvider
@@ -230,7 +321,13 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 							pool[k.id()] = k
 						}
 					}
-					id := (credential{Secret: b.APIKey, BaseURL: b.BaseURL}).id()
+					if m.DeletedAt.Valid {
+						holder = m
+						continue
+					}
+					live = append(live, m)
+					names[b.Model] = true
+					id := rowKey(m)
 					if _, ok := pool[id]; !ok {
 						pool[id] = credential{Alias: "默认密钥", Secret: b.APIKey, BaseURL: b.BaseURL}
 					}
@@ -238,6 +335,13 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 					if m.UpdatedAt > view.Updated {
 						view.Updated = m.UpdatedAt
 					}
+				}
+				group = live
+				if len(group) > 0 {
+					view.Current = rowKey(group[0])
+				} else if holder != nil {
+					view.Current = retainedKey(holder)
+					view.Updated = holder.UpdatedAt
 				}
 				for id, k := range pool {
 					suffix := ""
@@ -249,14 +353,58 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 					view.NextCheck[id] = k.nextCheck()
 					view.Keys[id] = k.Alias + suffix
 				}
-				if len(group) > 0 {
+				if view.Updated > 0 {
 					view.Updated /= 1000
 				}
 				out = append(out, view)
 				if r.Action == "list" || r.Class != class || r.Endpoint != url {
 					continue
 				}
+				// Retire the temporary pool in the same transaction as model creation.
+				updateHolder := func(current string, sealed []byte) error {
+					if holder == nil {
+						return nil
+					}
+					state := providerState{Disabled: true, Group: &url, RetainedKey: current, Pool: sealed}
+					raw, err := json.Marshal(map[string]any{"Provider": state})
+					if err != nil {
+						return err
+					}
+					_, err = q.Unscoped().Where(tx.ModelInstance.ID.Eq(holder.ID)).UpdateColumn(tx.ModelInstance.Extra, string(raw))
+					return err
+				}
 				switch r.Action {
+				case "delete_model":
+					for _, m := range group {
+						if strconv.FormatInt(m.ID, 10) != r.ID {
+							continue
+						}
+						raw, err := json.Marshal(pool)
+						if err != nil {
+							return err
+						}
+						sealed := vault.Seal(nil, nil, raw, aad)
+						if err = updateHolder("", nil); err != nil {
+							return err
+						}
+						if len(group) > 1 {
+							// Imported rows can predate the shared credential pool.
+							for _, other := range group {
+								if other.ID == m.ID {
+									continue
+								}
+								if err = updateProviderState(other, nil, sealed, url); err != nil {
+									return err
+								}
+								if _, err = q.Where(tx.ModelInstance.ID.Eq(other.ID)).UpdateColumn(tx.ModelInstance.Extra, other.Extra); err != nil {
+									return err
+								}
+							}
+							sealed = nil
+						}
+						return removeProviderModel(ctx, tx, m, url, sealed)
+					}
+					return invalidProvider
 				case "toggle":
 					for _, m := range group {
 						if strconv.FormatInt(m.ID, 10) == r.ID {
@@ -264,24 +412,35 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 						}
 					}
 					return invalidProvider
-				case "add", "switch", "models", "test", "rename", "remove":
+				case "add", "switch", "models", "test", "rename", "edit", "remove":
 				default:
 					return invalidProvider
 				}
-				if r.Action != "test" && r.Action != "models" && (r.Action != "add" || len(group) > 0) {
+				if r.Action != "test" && r.Action != "models" && (r.Action != "add" || len(pool) > 0) {
 					r.Names = nil
 				}
-				if r.Action == "rename" || r.Action == "remove" {
+				if r.Action == "rename" || r.Action == "edit" || r.Action == "remove" {
 					k, ok := pool[r.Select]
 					if !ok {
 						return invalidProvider
 					}
-					if r.Action == "rename" {
-						k.Alias = strings.TrimSpace(r.Alias)
-						if k.Alias == "" || len(k.Alias) > 64 {
-							return invalidProvider
+					current := view.Current
+					if r.Action != "remove" {
+						next, e := editCredential(r, k, pool)
+						if e != nil {
+							return e
 						}
-						pool[r.Select] = k
+						delete(pool, r.Select)
+						pool[next.id()] = next
+						if current == r.Select {
+							current = next.id()
+						}
+						for _, m := range group {
+							if rowKey(m) == r.Select {
+								m.Connection.BaseConnInfo.APIKey = next.Secret
+								m.Connection.BaseConnInfo.BaseURL = next.BaseURL
+							}
+						}
 					} else {
 						for _, m := range group {
 							if (credential{Secret: m.Connection.BaseConnInfo.APIKey, BaseURL: m.Connection.BaseConnInfo.BaseURL}).id() == r.Select {
@@ -289,6 +448,13 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 							}
 						}
 						delete(pool, r.Select)
+						if current == r.Select {
+							current = ""
+							for id := range pool {
+								current = id
+								break
+							}
+						}
 					}
 					raw, _ := json.Marshal(pool)
 					sealed := vault.Seal(nil, nil, raw, aad)
@@ -297,7 +463,10 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 							return e
 						}
 					}
-					return nil
+					if len(group) == 0 && current != "" {
+						return updateHolder(current, sealed)
+					}
+					return updateHolder("", nil)
 				}
 				if r.Action == "add" {
 					r.Key = strings.TrimSpace(r.Key)
@@ -319,7 +488,7 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 					pool[r.Select] = add
 				}
 				key, ok := pool[r.Select]
-				if !ok || len(r.Names) > 5 {
+				if !ok || len(r.Names) > 32 {
 					return invalidProvider
 				}
 				if probe != nil {
@@ -371,20 +540,30 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 						return nil
 					}
 				}
-				if len(group) == 0 && len(r.Names) == 0 {
+				if len(group) == 0 && holder == nil && len(r.Names) == 0 {
 					return invalidProvider
 				}
 				raw, _ := json.Marshal(pool)
 				sealed := vault.Seal(nil, nil, raw, aad)
+				if holder != nil {
+					if len(group) == 0 && len(r.Names) == 0 {
+						current := view.Current
+						if r.Action == "switch" {
+							current = r.Select
+						}
+						return updateHolder(current, sealed)
+					}
+					if err := updateHolder("", nil); err != nil {
+						return err
+					}
+				}
 				for _, m := range group {
-					{
-						if r.Action == "switch" || len(pool) == 1 {
-							m.Connection.BaseConnInfo.APIKey = key.Secret
-							m.Connection.BaseConnInfo.BaseURL = key.BaseURL
-						}
-						if err := saveProviderRow(ctx, tx, m, nil, sealed, url); err != nil {
-							return err
-						}
+					if r.Action == "switch" || len(pool) == 1 {
+						m.Connection.BaseConnInfo.APIKey = key.Secret
+						m.Connection.BaseConnInfo.BaseURL = key.BaseURL
+					}
+					if err := saveProviderRow(ctx, tx, m, nil, sealed, url); err != nil {
+						return err
 					}
 				}
 				for _, name := range r.Names {
@@ -434,6 +613,9 @@ func (c *ModelConfig) providerTxn(ctx context.Context, r ProviderChange, vault c
 		}
 		return nil
 	})
+	if err == endpointChanged || err == duplicateKey {
+		return nil, err
+	}
 	if err != nil {
 		return nil, invalidProvider
 	}

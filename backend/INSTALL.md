@@ -2,6 +2,10 @@
 
 使用 Coze Studio 0.5.1、Go 1.24 和现有 Compose 部署。激活脚本针对本机的 coze-server 和 coze-web 两个服务，要求已有 docker-compose.override.yml。请在没有运行中任务时激活。
 
+## TeamoRouter 模型
+
+大模型节点根据当前凭据识别 OpenAI Responses 和 Anthropic Messages。GPT-6.3 Astra 与 Claude Opus 5.6 的地址、思考强度、缓存、工具、图像、结构化输出和验收方法见 [TeamoRouter 接入说明](coze/native/TEAMOROUTER.md)。
+
 ## EasyEDA CLI 插件 986
 
 本构建包含 EasyEDA CLI 的 18 个规范工具及原来的 3 个兼容入口。模型节点在「工具」中选择 EasyEDA CLI 的具体操作。技能独立绑定，旧节点如需插件须手动补选。工作流也可以单独使用插件节点。详见[工具清单、文件接口和本机审核](coze/native/EASYEDA_CLI.md)。

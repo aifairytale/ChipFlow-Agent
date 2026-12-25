@@ -288,6 +288,9 @@ if "providerDisabled(" not in src:
     src=replace_once(src,"return c.toModel(ctx, m), nil",'if providerDisabled(m) { return nil, fmt.Errorf("模型已停用") }\n\treturn c.toModel(ctx, m), nil')
     getter.write_text(src)
 # Inventory synchronization must recognize disabled rows without enabling them.
+if "workflowProviderIcon(q)" not in src:
+    src = replace_once(src, "conn, err := decryptConn(ctx, q.Connection)",
+                       "q.Provider.IconURL = workflowProviderIcon(q)\n\tconn, err := decryptConn(ctx, q.Connection)")
 src=src.replace("getModelByID(ctx context.Context, modelID int64)", "getModelByID(ctx context.Context, modelID int64, duringSync ...bool)")
 getter.write_text(src.replace("if providerDisabled(m) { return nil", "if len(duringSync)==0 && providerDisabled(m) { return nil"))
 sync_file=mgr/"deprecate_model_get.go"
@@ -295,3 +298,6 @@ sync_file.write_text(sync_file.read_text().replace("c.getModelByID(ctx, old.ID)"
 
 from install_cli import install_cli
 install_cli(domain,llm,load,callbacks)
+
+from install_teamo import install_teamo
+install_teamo(base.parents[1])

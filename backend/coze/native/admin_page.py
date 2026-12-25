@@ -45,6 +45,12 @@ def admin_page(original):
     if "</script" in script.lower():
         raise ValueError("Unexpected script closing tag")
     page = original[:start]+body+original[end:]
+    # Native admin create/delete also change the workflow's list. Initial page
+    # loads and read-only inspections should not trigger a cross-tab refresh.
+    refresh = "await loadModelManagementPage();"
+    if page.count(refresh) != 2:
+        raise ValueError("Unexpected admin model mutation handlers")
+    page = page.replace(refresh, "cfAdmin.notifyModelsChanged(); " + refresh)
     styles = """
     <style>
       .cf-admin-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

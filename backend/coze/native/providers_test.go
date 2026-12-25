@@ -5,17 +5,24 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/coze-dev/coze-studio/backend/api/model/admin/config"
 	"github.com/coze-dev/coze-studio/backend/api/model/app/developer_api"
 	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/model"
 	"github.com/coze-dev/coze-studio/backend/bizpkg/config/modelmgr/internal/query"
 	"github.com/coze-dev/coze-studio/backend/infra/storage"
+	"github.com/coze-dev/coze-studio/backend/pkg/ctxcache"
+	driverMySQL "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"strings"
-	"testing"
 )
 
 func TestProviderAdminGrouping(t *testing.T) {
@@ -31,6 +38,13 @@ func TestProviderAdminGrouping(t *testing.T) {
 	add(3, "https://api.moonshot.cn/v1/", "")
 	add(4, "https://api.minimaxi.com/v1", "")
 	add(5, "https://tokenhub.tencentmaas.com/v1", "")
+	for i, row := range rows {
+		row.Provider = &config.ModelProvider{ModelClass: developer_api.ModelClass_GPT, IconURL: "native-logo"}
+		icon := workflowProviderIcon(row)
+		if (i == 0 && icon != "native-logo") || (i > 0 && !strings.HasPrefix(icon, "data:image/svg+xml;base64,")) {
+			t.Fatal("driver icon did not match supplier")
+		}
+	}
 	result := groupAdminModels(groups, rows)
 	if len(result) != 5 {
 		t.Fatalf("got %d groups", len(result))
@@ -72,10 +86,188 @@ func TestProviderCredentialHealth(t *testing.T) {
 	}
 }
 
+func TestProviderCredentialEditing(t *testing.T) {
+	old := credential{Alias: "first", Secret: "fixture-key", BaseURL: "https://example.invalid/v1", Verified: 90, Checked: 90}
+	other := credential{Alias: "second", Secret: "other-key", BaseURL: old.BaseURL}
+	pool := map[string]credential{old.id(): old, other.id(): other}
+	r := ProviderChange{Action: "edit", Class: "GPT", Alias: " renamed ", BaseURL: old.BaseURL}
+	k, err := editCredential(r, old, pool)
+	if err != nil || k.Secret != old.Secret || k.Alias != "renamed" || k.Verified != 90 {
+		t.Fatal("name-only edit changed connection")
+	}
+	r.Key = other.Secret
+	if _, err := editCredential(r, old, pool); err != duplicateKey {
+		t.Fatal("accepted duplicate")
+	}
+	r.Key = ""
+	r.BaseURL = "https://example.invalid/v2"
+	k, err = editCredential(r, old, pool)
+	if err != nil || k.Secret != old.Secret || k.id() == old.id() || k.Checked != 0 || k.Verified != 0 {
+		t.Fatal("path edit did not reset health")
+	}
+	for _, url := range []string{"http://example.invalid/v1", "https://other.invalid", "https://example.invalid:9443", ""} {
+		r.BaseURL = url
+		if _, err := editCredential(r, old, pool); err != endpointChanged {
+			t.Fatal("would forward the old key to another origin")
+		}
+	}
+	r.BaseURL = "https://new.invalid/v1/"
+	r.Key = "replacement"
+	k, err = editCredential(r, old, pool)
+	if err != nil || k.Secret != r.Key || k.BaseURL != "https://new.invalid/v1" || k.Verified != 0 {
+		t.Fatal("rotation failed")
+	}
+}
+
 type providerTestStorage struct{ storage.Storage }
 
 func (providerTestStorage) GetObjectUrl(context.Context, string, ...storage.GetOptFn) (string, error) {
 	return "", nil
+}
+
+// Run only against a disposable, empty copy of the model_instance schema.
+// This covers GORM's real soft-delete scopes and MySQL's JSON serialization.
+func TestProviderLifecycleMySQL(t *testing.T) {
+	name := os.Getenv("CHIPFLOW_TEST_SCHEMA")
+	if name == "" {
+		t.Skip("needs a disposable MySQL schema")
+	}
+	if !regexp.MustCompile(`^chipflow_provider_test_[0-9]+$`).MatchString(name) {
+		t.Fatal("unsafe test schema name")
+	}
+	dsn := driverMySQL.NewConfig()
+	dsn.Net, dsn.Addr, dsn.DBName, dsn.ParseTime = "tcp", "127.0.0.1:3306", name, true
+	dsn.User, dsn.Passwd = "root", os.Getenv("MYSQL_ROOT_PASSWORD")
+	db, err := gorm.Open(mysql.Open(dsn.FormatDSN()), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	var count int64
+	if err = db.Unscoped().Model(&model.ModelInstance{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("expected an empty test table")
+	}
+	oldQ, oldInstance, oldMeta := *query.Q, query.ModelInstance, modelMetaConf
+	defer func() { *query.Q, query.ModelInstance, modelMetaConf = oldQ, oldInstance, oldMeta }()
+	query.SetDefault(db)
+	modelMetaConf = &ModelMetaConf{Provider2Models: map[string]map[string]ModelMeta{"GPT": {"default": {
+		DisplayInfo: &config.DisplayInfo{}, Capability: &developer_api.ModelAbility{}, Parameters: []*developer_api.ModelParameter{},
+	}}}}
+	c := &ModelConfig{oss: providerTestStorage{}}
+	ctx := ctxcache.Init(context.Background())
+	ctxcache.Store(ctx, doNotUseOldModelFlagContextKey, false)
+	block, err := aes.NewCipher(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://demo.invalid/v1"
+	const key = "primary-fixture-key"
+	const rotated = "rotated-fixture-key"
+	const spare = "spare-fixture-key"
+	verify := func(m *Model) error {
+		if m.Connection.BaseConnInfo.APIKey != rotated {
+			t.Fatal("wrong retained credential")
+		}
+		return nil
+	}
+	call := func(r ProviderChange) ([]providerView, error) {
+		if r.Class == "" {
+			r.Class = "GPT"
+		}
+		return c.Providers(ctx, r, vault, verify)
+	}
+	must := func(r ProviderChange) {
+		t.Helper()
+		if _, e := call(r); e != nil {
+			t.Fatalf("%s: %v", r.Action, e)
+		}
+	}
+	view := func() providerView {
+		t.Helper()
+		vs, e := call(ProviderChange{Action: "list"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, _ := json.Marshal(vs)
+		if strings.Contains(string(raw), "fixture-key") {
+			t.Fatal("credential disclosed in supplier response")
+		}
+		for _, v := range vs {
+			if v.Class == "GPT" && v.Endpoint == "" {
+				return v
+			}
+		}
+		t.Fatal("supplier disappeared")
+		return providerView{}
+	}
+	must(ProviderChange{Action: "add", Alias: "first", Key: key, BaseURL: endpoint, Names: []string{"one", "two", "one"}})
+	v := view()
+	if len(v.Models) != 2 || len(v.Keys) != 1 || v.Current == "" {
+		t.Fatal("unexpected initial model selection")
+	}
+	a, b := v.Models[0]["id"].(string), v.Models[1]["id"].(string)
+	must(ProviderChange{Action: "toggle", ID: a, Enabled: false})
+	must(ProviderChange{Action: "add", Alias: "spare", Key: spare, BaseURL: endpoint, Names: []string{"unused"}})
+	if _, e := call(ProviderChange{Action: "edit", Select: v.Current, Alias: "new", BaseURL: "https://other.invalid"}); e != endpointChanged {
+		t.Fatal("accepted a cross-host move with no new key")
+	}
+	must(ProviderChange{Action: "edit", Select: v.Current, Alias: "new", Key: rotated, BaseURL: "https://other.invalid"})
+	v = view()
+	if len(v.Models) != 2 || len(v.Keys) != 2 || !strings.HasPrefix(v.Keys[v.Current], "new ") || v.URLs[v.Current] != "https://other.invalid" {
+		t.Fatal("edited credential missing")
+	}
+	for _, m := range v.Models {
+		if m["key"] != v.Current || m["enabled"] != (m["id"] != a) {
+			t.Fatal("editing reset model state")
+		}
+	}
+	if _, e := call(ProviderChange{Action: "remove", Select: v.Current}); e == nil {
+		t.Fatal("removed active key")
+	}
+	if _, e := call(ProviderChange{Action: "delete_model", Class: "Claude", ID: b}); e == nil {
+		t.Fatal("cross-supplier deletion")
+	}
+	must(ProviderChange{Action: "delete_model", ID: a})
+	if v = view(); len(v.Models) != 1 || v.Models[0]["id"] != b || len(v.Keys) != 2 {
+		t.Fatal("lost sibling model or key")
+	}
+	must(ProviderChange{Action: "delete_model", ID: b})
+	if v = view(); len(v.Models) != 0 || v.Current == "" || len(v.Keys) != 2 {
+		t.Fatal("lost pool after removing last model")
+	}
+	id, _ := strconv.ParseInt(b, 10, 64)
+	if _, err = c.getModelByID(ctx, id); err == nil {
+		t.Fatal("removed model still executable")
+	}
+	for _, r := range []string{a, b} {
+		var row model.ModelInstance
+		if err = db.Unscoped().Where("id = ?", r).First(&row).Error; err != nil || !providerDisabled(&row) || !row.DeletedAt.Valid || row.Connection.BaseConnInfo.APIKey != "" {
+			t.Fatal("deleted row retained access")
+		}
+	}
+	must(ProviderChange{Action: "edit", Select: v.Current, Alias: "retained", BaseURL: v.URLs[v.Current]})
+	for id := range v.Keys {
+		if id != v.Current {
+			must(ProviderChange{Action: "remove", Select: id})
+		}
+	}
+	must(ProviderChange{Action: "models", Select: v.Current, Names: []string{"one"}})
+	if v = view(); len(v.Models) != 1 || len(v.Keys) != 1 || v.Models[0]["id"] == a || v.Models[0]["id"] == b || !strings.HasPrefix(v.Keys[v.Current], "retained ") {
+		t.Fatal("failed to add model with retained key")
+	}
+	must(ProviderChange{Action: "delete_model", ID: v.Models[0]["id"].(string)})
+	must(ProviderChange{Action: "remove", Select: v.Current})
+	if v = view(); v.Current != "" || len(v.Keys) != 0 || len(v.Models) != 0 {
+		t.Fatal("last credential not removed")
+	}
 }
 
 type recordedExtra struct{ text string }

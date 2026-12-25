@@ -22,6 +22,16 @@ def patch(name, src):
         start = f'children:null=={rows}?void 0:{rows}.map(e=>'
         src = replace(src,start,f'children:null=={rows}?void 0:window.ChipFlowLibrary.ToolGroups.panel({plugin},{rows},{visible}&&(!{market}||String({plugin}.id)==="986"),e=>')
     if name == CHUNKS[0]:
+        # Keep the workflow's native model service and the useModels hook in sync
+        # with supplier edits, including edits made in a second tab.
+        src = replace(src, 'yield t.modelsService.load();try{yield t.triggerService.load()}',
+                      'yield window.ChipFlowLibrary.ModelSync.load(t.modelsService,t.context);try{yield t.triggerService.load()}')
+        src = replace(src, 'class c{load(){var e=this;return(0,o._)(function*(){if(e.globalState.readonly&&e.globalState.spaceId===d.RV6)',
+                      'class c{load(cfRefresh=false){var e=this;return(0,o._)(function*(){if(e.globalState.readonly&&e.globalState.spaceId===d.RV6)')
+        src = replace(src, 'e.models=yield(0,s.G)({info:e.globalState.info,spaceId:e.globalState.spaceId,document:e.document,isBindDouyin:e.globalState.isBindDouyin})',
+                      'e.models=yield(0,s.G)({cfRefresh,info:e.globalState.info,spaceId:e.globalState.spaceId,document:e.document,isBindDouyin:e.globalState.isBindDouyin})')
+        src = replace(src, 't.getModels())&&void 0!==e?e:[]);return(0,h.useEffect)(()=>{var e=n.onDependencyChange',
+                      't.getModels())&&void 0!==e?e:[]);window.ChipFlowLibrary.ModelSync.useUpdates(h,t,r);return(0,h.useEffect)(()=>{var e=n.onDependencyChange')
         # Render native leaf cards only for open categories. The external Agent
         # uses the same renderer, with its existing flat row layout.
         src = replace(src, 'o.map(e=>{var t,n,o,r=null==w?void 0:null===(t=w.plugin_detail_map)',
@@ -112,8 +122,8 @@ const externalAgent=components=>createExternalAgent({...components,
         return replace(src, 'l.JsonStringify="58"', 'l.ExternalAgent="905",l.JsonStringify="58"')
     src=replace(src,'a.q2,{enableJumpDetail:!1,className:l()(s.Z.select,t)','a.q2,{cfWorkflow:true,enableJumpDetail:!1,className:l()(s.Z.select,t)')
     panel = Path(__file__).with_name('model-panel.js').read_text(encoding='utf8')
-    for filename in ("dsh-permissions.js", "agent-panel.js"):
-        panel += "\n" + Path(__file__).with_name(filename).read_text(encoding="utf8")
+    for filename in ("teamo/panel.js", "dsh-permissions.js", "agent-panel.js"):
+        panel += "\n" + (Path(__file__).parent / filename).read_text(encoding="utf8")
     src=replace(src,'392646:function(e,t,n){n.d(t,{q:()=>M})','392646:function(e,t,n){n.d(t,{q:()=>M,external:()=>WorkflowModelSettings.External})')
     src = replace(src, 'Z=u.Gu0.Balance,M=e=>', 'WorkflowModelSettings=(()=>{'+panel+';return {Panel:WorkflowModelSettings,Popover:SettingsPopover,External:{Button:AgentOptionsButton,Session:AgentSessionPanel}}})(),Z=u.Gu0.Balance,M=e=>')
     src = replace(src, '(0,l.jsx)(p.J2,{autoAdjustOverflow:w||!1,className:"rounded-md w-[660px]"', '(0,l.jsx)(WorkflowModelSettings.Popover,{autoAdjustOverflow:w||!1,className:"rounded-md w-[660px]"')
@@ -121,10 +131,17 @@ const externalAgent=components=>createExternalAgent({...components,
     src = replace(src, 't=eR.o.t("debug_skills")', 't="工具"')
     src = replace(src, 'r=[o.nyy.Code,o.nyy.LLM,o.nyy.Api', 'r=["905",o.nyy.Code,o.nyy.LLM,o.nyy.Api')
     src = replace(src, 'c={[o.nyy.LLM]:{timeout:', 'c={"905":{timeout:{default:180000,max:1230000,init:1230000}},[o.nyy.LLM]:{timeout:')
-    src = replace(src, '(0,r.jsx)(N.q,{className:I.Z.logo,nodeId:$.id,size:24,alt:"logo"})',
-                  '!ev&&String($.flowNodeType)==="905"?(0,r.jsx)(window.ChipFlowLibrary.NodeLogo,{React:l,jsx:r.jsx,node:$,formData:d.Ps,css:I.Z.logo}):(0,r.jsx)(N.q,{className:I.Z.logo,nodeId:$.id,size:24,alt:"logo"})')
-    src = replace(src, 't.getModels())&&void 0!==n?n:[],S=(0,a.useMemo)',
-                  't.getModels())&&void 0!==n?n.filter(model=>model.name?.trim()):[],S=(0,a.useMemo)')
+    logo = '(0,r.jsx)(N.q,{className:I.Z.logo,nodeId:$.id,size:24,alt:"logo"})'
+    src = replace(src, logo,
+                  '!ev&&String($.flowNodeType)==="905"?(0,r.jsx)(window.ChipFlowLibrary.NodeLogo,{React:l,jsx:r.jsx,node:$,formData:d.Ps,css:I.Z.logo}):'
+                  '$.flowNodeType===v.ny.LLM?(0,r.jsx)(window.ChipFlowLibrary.LLMLogo,{React:l,form:$.getData(d.Ps),useModels:w.C5,css:I.Z.logo,fallback:'+logo+'}):'+logo)
+    src = replace(src, 'C=null!==(n=null===(t=(0,d.G2)(f.we))||void 0===t?void 0:t.getModels())&&void 0!==n?n:[],S=(0,a.useMemo)',
+                  'C=window.ChipFlowLibrary.ModelSync.useModels(a,(0,d.G2)(f.we)).filter(model=>model.name?.trim()),S=(0,a.useMemo)')
+    # A save can happen well within React Query's three-second stale period.
+    src = replace(src, 'document:o,isBindDouyin:l}=e;try{return yield v.fetchQuery({queryKey:["llm-model"]',
+                  'document:o,isBindDouyin:l,cfRefresh}=e;try{return yield v.fetchQuery({queryKey:["llm-model",n,l,t?.workflow_id,window.ChipFlowLibrary.ModelSync.revision]')
+    src = replace(src, 'return i.kg.error({error:e,eventName:"api/bot/get_type_list fetch error"}),(0,a.Tbq)(Error(s.o.t("workflow_detail_error_message",{msg:"fetch error"}))),[]',
+                  'i.kg.error({error:e,eventName:"api/bot/get_type_list fetch error"});(0,a.Tbq)(Error(s.o.t("workflow_detail_error_message",{msg:"fetch error"})));if(cfRefresh)throw e;return []')
     src = replace(src, 'var{event:t,nodeTemplate:n}=e,{type:a}=n;if((0,g.a1)(n)', '''
         var{event:t,nodeTemplate:n}=e,{type:a}=n;
         if(a==="905"){

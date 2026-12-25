@@ -14,9 +14,10 @@ gofmt -w api/router/external_agents.go domain/workflow/entity/vo/agent_settings.
   domain/workflow/plugin/plugin.go domain/workflow/internal/nodes/llm/{prompt,skill_tools,eda_tools,eda_tools_test,eda_live_test,eda_catalog_test,plugin}.go domain/workflow/entity/node_meta.go domain/workflow/internal/canvas/adaptor/to_schema.go \
   domain/workflow/internal/nodes/externalagent/*.go domain/workflow/internal/nodes/llm/llm.go domain/workflow/entity/vo/canvas.go bizpkg/llm/modelbuilder/{flash,flash_options,flash_options_test,deepseek,llm_params}.go domain/workflow/entity/vo/modelmgr.go
 export CGO_ENABLED=0 GOMAXPROCS="${GOMAXPROCS:-2}"
+gofmt -w bizpkg/config/modelmgr/teamo_*.go bizpkg/llm/modelbuilder/{teamo_*,model_builder}.go domain/workflow/internal/nodes/llm/teamo_*.go application/modelmgr/modelmgr.go
 go test -count=1 -vet=off -p 2 -mod=readonly ./bizpkg/config/modelmgr -run TestProvider
-go test -count=1 -vet=off -p 2 -mod=readonly ./bizpkg/llm/modelbuilder -run TestFlashOptions
+go test -count=1 -vet=off -p 2 -mod=readonly ./bizpkg/llm/modelbuilder -run 'TestFlashOptions|TestTeamo'
 go test -count=1 -vet=off -p 2 -mod=readonly ./domain/externalagents ./domain/workflow/internal/nodes/externalagent
-go test -count=1 -vet=off -p 2 -mod=readonly ./domain/workflow/internal/nodes/llm -run TestCLI
+go test -count=1 -vet=off -p 2 -mod=readonly ./domain/workflow/internal/nodes/llm -run 'TestCLI|TestTeamo'
 go build -mod=readonly -p 2 -ldflags='-s -w' -o "$output" main.go
 sha256sum "$output"

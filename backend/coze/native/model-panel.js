@@ -3,6 +3,8 @@ function WorkflowModelSettings(props){
   const {model,value={},onChange,readonly}=props;
   const jsx=l.jsx;
   if(!model)return jsx('div',{className:'p-4',children:'请先选择可用模型'});
+  const profile=teamoProfile(model);
+  if(profile)return jsx(TeamoSettings,{...props,profile},profile.name);
   const isFlash=window.cfDeepSeekIDs?.has(String(model.model_type)) || /deepseek|deekseek|深度求索/i.test(model.model_series?.series_name||'') || /^deepseek(?:[ -]|$)/i.test(model.name?.trim());
   if(!isFlash){
     // Only display generation fields understood by the workflow DTO.

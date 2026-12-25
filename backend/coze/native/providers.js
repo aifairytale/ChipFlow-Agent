@@ -1,19 +1,30 @@
-// Catalog extracted from langgenius/dify-official-plugins c559564, models/*/models/llm.
+// Base catalog: langgenius/dify-official-plugins c559564. TeamoRouter profiles
+// and the corresponding capability overrides are documented in TEAMOROUTER.md.
 const catalog=/* cf-catalog */;
 const compatibleProviders=/* cf-compatible */;
 const brands={deepseek:'DeepSeek',tongyi:'通义千问',openai:'OpenAI',gemini:'Gemini',anthropic:'Anthropic',SEED:'豆包',Llama:'Ollama',...Object.fromEntries(compatibleProviders.map(v=>[v.id,v.name]))};
-const vendorID=p=>(p.Class==='GPT'&&compatibleProviders.find(v=>v.endpoint===p.Endpoint.replace(/\/$/,''))?.id)||({GPT:'openai',DeekSeek:'deepseek',Claude:'anthropic',QWen:'tongyi',Gemini:'gemini'})[p.Class]||p.Class;
+const vendorID=p=>(p.Class==='GPT'&&compatibleProviders.find(v=>v.endpoint===p.Endpoint?.replace(/\/$/,''))?.id)||({GPT:'openai',DeekSeek:'deepseek',Claude:'anthropic',QWen:'tongyi',Gemini:'gemini'})[p.Class]||p.Class;
 const providerName=p=>brands[vendorID(p)]||p.Class;
 const keyLabel=(p,key)=>p.Keys[key]?.replace(/ · ••••.{4}$/,'')||'配置密钥';
+const currentKey=p=>p.Current||p.Models[0]?.key;
+const modelRevisionKey='chipflow-model-revision';
+function notifyModelsChanged(){
+  window.dispatchEvent(new Event('cf-models'));
+  // Only send an invalidation token to other tabs, never supplier or credential data.
+  try{window.localStorage.setItem(modelRevisionKey,Date.now()+'-'+Math.floor(Math.random()*1e9))}catch{}
+}
 function modelTags(p,id){
-  const spec=catalog[vendorID(p)]?.[id];
+  const spec=catalog[vendorID(p)]?.[id.replace(/\[1M\]$/,'')];
+  const row=p.Models?.find(m=>m.model===id);
+  const teamo=teamoPreset(p,p.URLs?.[row?.key])&&(p.Class==='GPT'||id.startsWith('claude-opus-5-6'));
   const tags=['LLM','CHAT'];
   if(!spec)return tags.concat('能力待确认');
   const limit=n=>n?n.toLocaleString('en-US'):'未标明';
   tags.push('上下文 '+limit(spec.context),'最大输出 '+limit(spec.output));
-  const media=[spec.vision&&'图像',spec.audio&&'音频',spec.video&&'视频'].filter(Boolean);
+  const media=[spec.vision&&'图像',!teamo&&spec.audio&&'音频',spec.video&&'视频'].filter(Boolean);
   tags.push(media.length?'多模态 · '+media.join(' / '):'文本');
-  if(spec.tools)tags.push('工具调用');
+  if(spec.tools||teamo)tags.push('工具调用');
+  if(teamo)tags.push(p.Class==='GPT'?'Responses':'Messages','结构化输出');
   return tags;
 }
 function providerIcon(p){
@@ -92,13 +103,12 @@ function svgElement(tag,attrs,...children){
 }
 function selectedCredential(h=svgElement){
   return h('svg',{key:'check',width:16,height:16,viewBox:'0 0 16 16','aria-hidden':true,fill:'none'},
-    h('circle',{cx:8,cy:8,r:7.5,fill:'var(--coz-mg-hglt-plus,#5149ef)'}),
-    h('path',{d:'M4.5 8.2 7 10.6l4.6-5',stroke:'white',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round'}));
+    h('path',{d:'M2.8 8.2 6.4 11.6 13.3 4.4',stroke:'var(--coz-fg-hglt,#5149ef)',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round'}));
 }
 /* workspace-only */
 async function providerRows(space,f){
   if(![-1,907].includes(f.res_type_filter?.[0]??-1)||f.publish_status_filter>0)return [];
-  return (await providerRequest()).filter(p=>p.Models.length&&providerName(p).toLowerCase().includes((f.name||'').trim().toLowerCase())).map(p=>({
+  return (await providerRequest()).filter(p=>currentKey(p)&&providerName(p).toLowerCase().includes((f.name||'').trim().toLowerCase())).map(p=>({
     space,res_type:907,res_id:'provider-'+p.Class+'-'+encodeURIComponent(p.Endpoint),key:'provider-'+p.Class+p.Endpoint,
     name:providerName(p),desc:p.Models.filter(m=>m.enabled).length+' / '+p.Models.length+' 个模型已启用 · 实例共享',
     icon:providerIcon(p),creator_name:'管理员',edit_time:p.Updated,provider:p
@@ -114,46 +124,141 @@ function providerConfig(jsx,Menu,space,reload,TableAction){
 function providerDefaultURL(p){
   return compatibleProviders.find(v=>v.id===vendorID(p))?.endpoint||({deepseek:'https://api.deepseek.com',openai:'https://api.openai.com/v1'})[vendorID(p)]||'供应商默认地址';
 }
-function providerDefaults(p){
-  const {Class}=p;
-  const defaults=Object.keys(catalog[vendorID(p)]||{});
-  if(Class==='SEED')defaults.push('doubao-seed-1-6-250615');
-  if(Class==='Llama')defaults.push('qwen3:8b');
-  return defaults.slice(0,5);
+function teamoPreset(p,url=''){
+  if(!/^https:\/\/api\.teamorouter\.com(?:\/v1)?\/?$/.test(url.trim()))return;
+  if(p.Class==='Claude')return 'claude-opus-5-6';
+  if(p.Class==='GPT'&&vendorID(p)==='openai')return 'gpt-6.3-astra';
 }
-function credentialDialog(p,save){
-  const {Class}=p,current=p.Models[0]?.key,defaults=providerDefaults(p),defaultURL=providerDefaultURL(p);
-  const modal=skillDialog('API 密钥授权配置',`<style>
-    dialog.cf-auth{width:min(540px,94vw);padding:24px}
-    .cf-auth label{display:block;font-weight:500;margin-top:18px}
-    .cf-auth label input{display:block;width:100%;margin-top:7px;padding:11px 12px;background:var(--coz-mg-primary,#f1f2f7);border:1px solid transparent;border-radius:8px;font-weight:400}
-    .cf-auth input:focus{outline:1px solid var(--coz-mg-hglt-plus,#5149ef)}
+function providerDefaults(p){
+  const vendor=vendorID(p),defaults=Object.keys(catalog[vendor]||{});
+  const preferred={
+    openai:['gpt-6.3-astra','gpt-6.2-astra'],
+    anthropic:['claude-opus-5-6','claude-sonnet-5-5','claude-opus-5','claude-sonnet-5'],
+    deepseek:['deepseek-v4-flash','deepseek-v4-pro']
+  }[vendor]||[];
+  if(p.Class==='SEED')defaults.push('doubao-seed-1-6-250615');
+  if(p.Class==='Llama')defaults.push('qwen3:8b');
+  return [...new Set([...preferred.filter(id=>defaults.includes(id)),...defaults])].slice(0,5);
+}
+function selectedModels(selected,custom=''){
+  const ids=[...new Set([...selected,...custom.split(/[,，\n]/)].map(x=>x.trim()).filter(Boolean))];
+  if(!ids.length)throw Error('请至少勾选或添加一个模型');
+  if(ids.length>32)throw Error('首次最多添加 32 个模型');
+  if(ids.some(id=>/\s/.test(id)||new TextEncoder().encode(id).length>128))throw Error('模型 ID 不能有空白字符，长度不能超过 128 字节');
+  return ids;
+}
+function initialModelPicker(form,p,msg){
+  const box=form.querySelector('fieldset'),list=box.querySelector('.cf-model-options');
+  const custom=box.querySelector('input[name=custom]'),count=box.querySelector('output');
+  const checks=new Map();
+  const values=()=>[...checks].filter(([,input])=>input.checked).map(([id])=>id);
+  const all=box.querySelector('legend button');
+  const update=()=>{
+    const n=values().length;
+    count.textContent='已选 '+n+' 个';
+    all.hidden=!checks.size;
+    all.textContent=n?'清空选择':'全选';
+    msg.textContent='';
+  };
+  all.onclick=()=>{
+    const checked=!values().length;
+    for(const input of checks.values())input.checked=checked;
+    update();
+  };
+  function add(id){
+    if(!checks.has(id)){
+      const label=document.createElement('label'),input=document.createElement('input');
+      input.type='checkbox';input.value=id;input.onchange=update;label.append(input,document.createTextNode(id));
+      list.append(label);checks.set(id,input);
+    }
+    checks.get(id).checked=true;
+  }
+  providerDefaults(p).forEach(add);
+  update();
+  function apply(){
+    const ids=selectedModels(values(),custom.value);
+    ids.forEach(add);
+    custom.value='';update();
+    return ids;
+  }
+  const append=()=>{
+    if(!custom.value.trim())return custom.focus();
+    try{apply();list.scrollTop=list.scrollHeight;custom.focus()}catch(e){msg.textContent=e.message}
+  };
+  box.querySelector('.cf-custom button').onclick=append;
+  custom.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();append()}};
+  return apply;
+}
+function credentialDialog(p,save,id){
+  const {Class}=p,editing=!!id,first=!editing&&!currentKey(p),required=!editing&&Class!=='Llama';
+  const modal=skillDialog(editing?'编辑 API 密钥':'API 密钥授权配置',`<style>
+    dialog.cf-auth{width:min(540px,94vw);padding:24px;overflow:auto;box-sizing:border-box;overscroll-behavior:contain}
+    .cf-auth form>label{display:block;font-weight:500;margin-top:14px}
+    .cf-auth form>label input,.cf-auth input[name=custom]{display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:10px 12px;background:var(--coz-mg-primary,#f1f2f7);border:1px solid transparent;border-radius:8px;font-weight:400}
+    .cf-auth input:focus-visible{outline:1px solid var(--coz-mg-hglt-plus,#5149ef)}
     .cf-auth small{line-height:1.6}
-    .cf-auth footer{margin:22px 0 0}
+    .cf-auth footer{margin:18px 0 0}
     .cf-auth [role=alert]{font-size:13px;margin-top:8px}
+    .cf-auth fieldset{border:none;padding:0;margin:16px 0 0;min-width:0}
+    .cf-auth legend{display:block;width:100%;font-weight:500;padding:0}
+    .cf-auth output{margin-left:8px;font-weight:400;font-size:12px;color:var(--coz-fg-secondary,#63667e)}
+    .cf-auth legend button{float:right;font-size:12px;color:var(--coz-fg-hglt,#5149ef);padding:2px 5px}
+    @media(max-height:760px){dialog.cf-auth{max-height:92vh;padding:18px 22px}.cf-auth form>label{margin-top:10px}}
+    .cf-model-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:6px;margin:8px 0;max-height:168px;overflow:auto}
+    .cf-model-options label{display:flex;align-items:center;padding:7px 9px;gap:7px;font-size:13px;overflow-wrap:anywhere;cursor:pointer;border-radius:8px;border:1px solid var(--coz-stroke-primary,#dddfea)}
+    .cf-model-options label:has(:checked){background:var(--coz-mg-hglt-secondary,#f2f2ff);border-color:#5149ef35}
+    .cf-model-options input{flex:none;width:15px;height:15px;margin:0;accent-color:#5149ef;cursor:pointer}
+    .cf-auth .cf-custom{display:flex;gap:8px;align-items:stretch}
+    .cf-auth input[name=custom]{margin:0;flex:1;min-width:0}
+    .cf-auth .cf-custom button{color:var(--coz-fg-hglt,#5149ef);border:1px solid var(--coz-stroke-primary,#dddfea)}
   </style><small id="scope"></small>
-  <form><label>凭据名称<input name="alias" maxlength="20" placeholder="例如：研发团队" autocomplete="off"></label>
-  <label>API Key <span class="coz-fg-hglt-red">${Class==='Llama'?'':'*'}</span><input name="secret" type="password" autocomplete="new-password" placeholder="请输入 API Key" ${Class==='Llama'?'':'required'}></label>
+  <form><label>密钥名称<input name="alias" maxlength="64" placeholder="例如：研发团队" autocomplete="off"></label>
+  <label>API Key <span class="coz-fg-hglt-red">${required?'*':''}</span><input name="secret" type="password" maxlength="4096" autocomplete="new-password" placeholder="${editing?'留空保留原密钥':'请输入 API Key'}" ${required?'required':''}></label>
   <label>API Base URL<input name="base" type="url" maxlength="1024" autocomplete="off"></label>
-  <small style="margin-top:8px">留空使用供应商默认地址。密钥会发送至此地址，请确认服务可信。</small>
-  <small id="initial" style="margin-top:8px"></small>
-  <footer><button type="button">取消</button><button type="submit" class="brand">保存密钥</button></footer></form>`);
+  <small style="margin-top:6px">留空使用供应商默认地址。密钥会发送至此地址，请确认服务可信。${editing?'更换服务器或协议时请重新输入密钥。':''}</small>
+  ${first?'<fieldset><legend>选择模型<output aria-live="polite"></output><button type="button"></button></legend><div class="cf-model-options"></div><div class="cf-custom"><input name="custom" aria-label="自定义模型 ID" placeholder="自定义模型 ID，多个用逗号分隔" autocomplete="off"><button type="button">添加</button></div></fieldset>':''}
+  <small style="margin-top:10px">${first?'仅添加选中的模型。':'现有模型列表保持不变。'}自动验证连接可能产生少量费用。</small>
+  <footer><button type="button">取消</button><button type="submit" class="brand">${editing?'保存修改':'保存密钥'}</button></footer></form>`);
   modal.classList.add('cf-auth');
-  const form=modal.querySelector('form'),submit=form.querySelector('[type=submit]');
+  const form=modal.querySelector('form'),submit=form.querySelector('[type=submit]'),msg=modal.querySelector('[role=alert]');
+  const {alias,secret,base}=form.elements;
+  const selected=first?initialModelPicker(form,p,msg):()=>[];
   modal.querySelector('#scope').textContent=providerName(p)+' · 此配置由所有空间共享。';
-  modal.querySelector('#initial').textContent=current?'保存后自动验证密钥，现有模型保持不变。':'首次保存会添加 '+defaults.join('、')+'，并自动验证连接。';
-  form.elements.base.placeholder=defaultURL;
-  form.querySelector('[type=button]').onclick=()=>modal.close();
+  base.placeholder=providerDefaultURL(p);
+  if(editing){
+    alias.value=keyLabel(p,id);
+    base.value=p.URLs?.[id]||'';
+    alias.required=true;
+  }
+  form.querySelector('footer [type=button]').onclick=()=>modal.close();
+  modal.addEventListener('close',()=>form.reset(),{once:true});
   form.onsubmit=async e=>{
     e.preventDefault();
-    const msg=modal.querySelector('[role=alert]');
-    const BaseURL=form.elements.base.value.trim()||compatibleProviders.find(v=>v.id===vendorID(p))?.endpoint||'';
+    if(submit.disabled)return;
+    const Alias=alias.value.trim(),Key=secret.value.trim();
+    const BaseURL=base.value.trim()||compatibleProviders.find(v=>v.id===vendorID(p))?.endpoint||'';
+    if(editing&&!Alias){msg.textContent='请输入密钥名称';return}
+    if(required&&!Key){msg.textContent='请输入 API Key';return}
     if(BaseURL&&!/^https?:\/\//i.test(BaseURL)){msg.textContent='请填写 HTTP 或 HTTPS 地址';return}
-    if(/^http:/i.test(BaseURL)&&form.elements.secret.value&&!confirm('HTTP 将明文传输密钥，确认使用该地址？'))return;
+    if(/^http:/i.test(BaseURL)&&Key&&!confirm('HTTP 将明文传输密钥，确认使用该地址？'))return;
     submit.disabled=true;
-    const ok=await save('add',{Alias:form.elements.alias.value.trim(),Key:form.elements.secret.value.trim(),BaseURL,Names:current?[]:defaults},msg);
-    if(ok){form.reset();modal.close()}
-    submit.disabled=false;
+    try{
+      const params={Alias,Key,BaseURL,...(editing?{Select:id}:{Names:selected()})};
+      if(await save(editing?'edit':'add',params,msg))modal.close();
+    }catch(e){msg.textContent=e.message}
+    finally{submit.disabled=false}
+  };
+  return modal;
+}
+function confirmProviderRemoval(title,detail,action){
+  const modal=skillDialog(title,'<p style="line-height:1.65;overflow-wrap:anywhere"></p><footer><button type="button">取消</button><button type="button" class="brand" style="background:#ce3545">确认删除</button></footer>');
+  modal.querySelector('p').textContent=detail;
+  const [cancel,ok]=modal.querySelectorAll('footer button');
+  cancel.onclick=()=>modal.close();
+  ok.onclick=async()=>{
+    ok.disabled=true;
+    try{if(await action(modal.querySelector('[role=alert]')))modal.close()}
+    finally{ok.disabled=false}
   };
 }
 async function openProviders(reload,focus,showKeys=false){
@@ -164,7 +269,7 @@ async function openProviders(reload,focus,showKeys=false){
       try{
         await providerRequest(action,{Class,Endpoint,...params});
       }catch(e){msg.textContent=e.message;return false}
-      window.dispatchEvent(new Event('cf-models'));
+      notifyModelsChanged();
       reload();
       const rows=await providerRequest().catch(()=>[]);
       const updated=rows.find(p=>p.Class===Class&&p.Endpoint===Endpoint);
@@ -193,17 +298,32 @@ async function openProviders(reload,focus,showKeys=false){
     dialog.cf-skills.cf-providers [hidden]{display:none!important}
     .cf-providers button:disabled{opacity:.55;cursor:default}
     .cf-providers .cf-chip{border:1px solid var(--coz-stroke-primary,#dedfe8);border-radius:5px;padding:2px 4px;font-size:11px}
-    .cf-providers .model{gap:5px}
+    .cf-skills.cf-providers .model{display:grid;grid-template-columns:22px minmax(120px,1fr) minmax(0,3fr) auto 30px;gap:8px;align-items:center}
+    .cf-providers .cf-model-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+    .cf-providers .cf-model-tags small{overflow-wrap:anywhere}
+    .cf-providers .cf-icon-action{width:30px;height:30px;padding:0;justify-content:center;flex:none;color:var(--coz-fg-secondary,#535d73)}
+    .cf-providers .cf-icon-action svg{width:16px;height:16px}
+    .cf-providers .cf-icon-action:enabled:hover{color:var(--coz-fg-hglt,#5149ef);background:#5149ef10}
+    .cf-providers .cf-delete:enabled:hover{color:#ce3545;background:#ce354512}
+    .cf-providers .cf-actions{display:flex;align-items:center;gap:3px;margin-left:auto}
+    .cf-providers .switch{flex:none;margin:0}
+    @media(max-width:720px){
+      .cf-skills.cf-providers .model{grid-template-columns:22px minmax(0,1fr) auto 30px}
+      .cf-providers .cf-model-tags{grid-area:2/2/3/-1}
+      .cf-providers .cf-key-address{order:2;min-width:100%}
+    }
     .cf-providers .cf-credential{display:inline-flex;align-items:center;gap:6px;opacity:1;color:var(--coz-fg-secondary,#63667e)}
     .cf-providers .cf-endpoint{margin:2px 0 5px;line-height:18px}
     .cf-providers .cf-key-name{margin-right:auto;overflow-wrap:anywhere;min-width:0;max-width:100%}
-    .cf-providers .cf-key-name[aria-pressed=true]{color:var(--coz-fg-hglt,#5149ef);opacity:1;font-weight:500}
+    .cf-providers .cf-key-name,.cf-providers .cf-key-name[aria-pressed=true]{color:#354052;background:transparent;opacity:1;font-weight:500}
+    .dark .cf-providers .cf-key-name,.dark .cf-providers .cf-key-name[aria-pressed=true]{color:var(--coz-fg-primary,#e3e7ef)}
+    .cf-providers .cf-key-name:enabled:hover{background:#5149ef0d}
     .cf-providers .cf-key-name svg{flex:none}
     .cf-providers .cf-key-address{max-width:45%}
     .cf-providers .cf-key-info{line-height:1.6;margin-bottom:8px}
-    .cf-providers .model span{min-width:108px}
+    .cf-providers .model span{min-width:0}
     .cf-providers>small{padding-top:10px}
-  </style><main>正在加载…</main><small>与管理后台共享配置，切换密钥和停用模型将影响所有空间。已打开的工作流请刷新后使用。</small>`);
+  </style><main>正在加载…</main><small>与管理后台共享配置。切换密钥、停用或删除模型会影响所有空间，工作流的模型列表将自动更新。</small>`);
   d.classList.add('cf-providers');
   const root=d.querySelector('main'),error=d.querySelector('[role=alert]');
   function el(parent,tag,text='',cls=''){
@@ -213,12 +333,19 @@ async function openProviders(reload,focus,showKeys=false){
   function mark(b,path='M3 8h10M8 3v10'){
     b.insertAdjacentHTML('afterbegin','<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>');
   }
+  function iconButton(parent,kind,label,fn){
+    const b=button(parent,'',fn,'cf-icon-action cf-'+kind);
+    b.type='button';b.title=label;b.setAttribute('aria-label',label);
+    mark(b,kind==='edit'?'M9.8 3.5l2.7 2.7M2 14l3.5-.8 8-8a1.9 1.9 0 0 0-2.7-2.7l-8 8L2 14Z':
+      'M2 4h12M6 4V2h4v2M3.5 4l.7 9a1 1 0 0 0 1 1h5.6a1 1 0 0 0 1-1l.7-9M6.5 7v4m3-4v4');
+    return b;
+  }
   async function render(addedTo){
     const rows=(await providerRequest()).sort((a,b)=>providerName(a).localeCompare(providerName(b),"zh"));
     root.replaceChildren();
     if(focus)button(root,'‹ 全部供应商',()=>{focus=null;render().catch(fail)});
     for(const active of [true,false]){
-      const providers=rows.filter(p=>Boolean(p.Models.length)===active&&(!focus||focus.Class===p.Class&&focus.Endpoint===p.Endpoint));
+      const providers=rows.filter(p=>Boolean(currentKey(p))===active&&(!focus||focus.Class===p.Class&&focus.Endpoint===p.Endpoint));
       if(!providers.length)continue;
       el(root,'h3',active?'已配置':'待配置');
       for(const p of providers)card(p,addedTo);
@@ -230,7 +357,7 @@ async function openProviders(reload,focus,showKeys=false){
     const area=el(root,'article'),head=el(area,'section');
     {const img=el(head,'img');img.src=providerIcon(p);img.width=28;img.height=28}
     el(head,'strong',providerName(p));
-    const current=Models[0]?.key;
+    const current=currentKey(p);
     const same=Models.every(m=>m.key===current);
     const defaultURL=providerDefaultURL(p);
     if(current){
@@ -248,12 +375,11 @@ async function openProviders(reload,focus,showKeys=false){
       error.textContent=['models','test'].includes(action)?'正在验证连接…':'';root.inert=true;
       try{
         await providerRequest(action,{Class,Endpoint,...params});
-        error.textContent="";reload();window.dispatchEvent(new Event('cf-models'));await render(action==='add'?p:undefined);
+        error.textContent="";notifyModelsChanged();reload();await render(action==='add'||!panel.hidden?p:undefined);
       }catch(e){if(msg)msg.textContent=e.message;else fail(e);return false}
       finally{root.inert=false}
       return true;
     };
-    const defaults=providerDefaults(p);
     const authorize=()=>credentialDialog(p,save);
     const line=el(panel,'section');
     el(line,'strong','API 密钥');
@@ -262,7 +388,8 @@ async function openProviders(reload,focus,showKeys=false){
     el(panel,'small','自动验证已启用的模型，可能产生少量费用。绿色表示最近一次连接成功。','cf-key-info');
     for(const [id,label] of Object.entries(Keys)){
       const line=el(panel,'section');
-      const active=Models.some(m=>m.key===id);
+      const inUse=Models.some(m=>m.key===id);
+      const active=inUse||(!Models.length&&current===id);
       const choose=button(line,'',()=>save('switch',{Select:id}),'cf-key-name');
       choose.setAttribute('aria-pressed',String(active));
       if(active)choose.append(selectedCredential());
@@ -271,21 +398,18 @@ async function openProviders(reload,focus,showKeys=false){
       el(choose,'span',label);
       el(line,'small',p.URLs?.[id]||defaultURL,'cf-key-address');
       choose.disabled=active&&same;
-      button(line,'重命名',()=>{
-        const input=el(line,'input');input.value=keyLabel(p,id);input.maxLength=20;
-        const ok=button(line,'保存',()=>input.value.trim()&&save('rename',{Select:id,Alias:input.value.trim()}),'brand');
-        input.focus();input.onkeydown=e=>{if(e.key==='Enter')ok.click()};
-      });
-      const del=button(line,'删除',()=>{if(confirm('删除该备用密钥？'))save('remove',{Select:id})});
-      del.disabled=active;if(active)del.title='请先切换至其他密钥';
+      const actions=el(line,'div','','cf-actions');
+      iconButton(actions,'edit','编辑密钥 '+keyLabel(p,id),()=>credentialDialog(p,save,id));
+      const del=iconButton(actions,'delete','删除密钥 '+keyLabel(p,id),()=>confirmProviderRemoval(
+        '删除 API 密钥','确定删除「'+keyLabel(p,id)+'」？此操作将影响所有空间。',msg=>save('remove',{Select:id},msg)));
+      del.disabled=inUse;if(inUse)del.title='这把密钥正在使用，请先切换至其他密钥';
     }
     const modelHead=el(area,'section'),list=el(area,'div');
     const collapse=button(modelHead,Models.length+' 个模型',()=>{list.hidden=!list.hidden;collapse.firstChild.style.transform=list.hidden?'rotate(-90deg)':'';collapse.setAttribute('aria-expanded',String(!list.hidden))});
     mark(collapse,'M4 6l4 4 4-4');
     const addModels=el(list,'section');addModels.hidden=true;
     const names=el(addModels,'input');names.placeholder='输入模型 ID，多个用逗号分隔';
-    const missing=defaults.filter(id=>!Models.some(m=>m.model===id));
-    names.value=missing.join(', ');
+    names.setAttribute('aria-label','添加模型 ID');
     const plus=button(modelHead,'添加模型',()=>{list.hidden=false;addModels.hidden=!addModels.hidden;if(!addModels.hidden)names.focus()});mark(plus);plus.style.marginLeft='auto';
     if(focus&&showKeys==='model'){showKeys=false;plus.click()}
     button(addModels,'添加',()=>{
@@ -297,16 +421,104 @@ async function openProviders(reload,focus,showKeys=false){
       const row=el(list,'section','','model');
       const img=el(row,'img');img.src=providerIcon(p);img.width=20;
       const caption=el(row,'span',m.model);caption.title=m.name;
-      for(const t of modelTags(p,m.model))el(row,'small',t,'cf-chip');
-      if(!same)el(row,'small',keyLabel(p,m.key));
+      const tags=el(row,'div','','cf-model-tags');
+      for(const t of modelTags(p,m.model))el(tags,'small',t,'cf-chip');
+      if(!same)el(tags,'small',keyLabel(p,m.key));
       const toggle=el(row,'input','','switch');toggle.type='checkbox';toggle.checked=m.enabled;
       toggle.setAttribute('role','switch');toggle.setAttribute('aria-label',m.name);
       toggle.onchange=async()=>{if(!await save('toggle',{ID:m.id,Enabled:toggle.checked}))toggle.checked=m.enabled};
+      iconButton(row,'delete','删除模型 '+m.model,()=>confirmProviderRemoval(
+        '删除模型','确定从所有空间移除「'+m.model+'」？引用它的工作流需要重新选模型。供应商密钥会保留。',
+        msg=>save('delete_model',{ID:m.id},msg)));
     }
   }
   try{await render()}catch(e){root.textContent='';fail(e)}
 }
 /* workflow-only */
+// The workflow service, the node form and the supplier picker otherwise hold
+// separate snapshots. Refresh the native service so selecting a newly added
+// model also gets Coze's parameters, tools, vision and output capabilities.
+const ModelSync=(()=>{
+  const entries=new WeakMap(),active=new Set();
+  let revision=0;
+  function entry(service){
+    if(!entries.has(service))entries.set(service,{service,version:0,listeners:new Set()});
+    return entries.get(service);
+  }
+  async function load(service,context){
+    const state=entry(service);
+    state.context=context;
+    state.version=revision;
+    await service.load();
+    context.models=service.getModels();
+  }
+  async function refresh(state){
+    if(state.loading||state.version===revision)return;
+    state.loading=true;
+    try{
+      while(state.listeners.size&&state.version!==revision){
+        const requested=revision;
+        try{await state.service.load(true)}
+        catch{
+          // The native fetcher reports the error. Keep the last good list
+          // and retry on the next subscription or configuration change.
+          if(requested!==revision)continue;
+          break;
+        }
+        if(requested!==revision)continue;
+        const models=state.service.getModels();
+        state.version=requested;
+        if(state.context)state.context.models=models;
+        for(const notify of state.listeners)notify(models);
+      }
+    }finally{state.loading=false}
+  }
+  function subscribe(service,notify){
+    if(!service)return;
+    const state=entry(service);
+    state.listeners.add(notify);
+    active.add(state);
+    if(state.version===revision)notify(service.getModels());
+    else refresh(state);
+    return ()=>{
+      state.listeners.delete(notify);
+      if(!state.listeners.size)active.delete(state);
+    };
+  }
+  function useUpdates(React,service,setModels){
+    React.useEffect(()=>subscribe(service,setModels),[service,setModels]);
+  }
+  function useModels(React,service){
+    const [models,setModels]=React.useState(()=>service?.getModels()||[]);
+    useUpdates(React,service,setModels);
+    return models;
+  }
+  function refreshPending(){
+    for(const state of active)refresh(state);
+  }
+  window.addEventListener?.('cf-models',()=>{revision++;refreshPending()});
+  window.addEventListener?.('online',refreshPending);
+  window.addEventListener?.('storage',event=>{
+    if(event.key===modelRevisionKey)window.dispatchEvent(new Event('cf-models'));
+  });
+  return {load,subscribe,useUpdates,useModels,refreshPending,get revision(){return revision}};
+})();
+function LLMLogo({React,form,useModels,css,fallback}){
+  // The canvas and the side sheet share this header but may mount outside the
+  // form context. Subscribe to the same node events as Coze's form provider.
+  const subscribe=React.useCallback(notify=>{
+    const change=form?.onDataChange(notify);
+    const init=form?.formModel?.onInitialized(notify);
+    return ()=>{change?.dispose();init?.dispose()};
+  },[form]);
+  const id=React.useSyncExternalStore(subscribe,()=>form?.formModel?.getFormItemValueByPath('/')?.model?.modelType);
+  const {models}=useModels();
+  const src=id&&models.find(model=>String(model.model_type)===String(id))?.model_icon;
+  const [failed,setFailed]=React.useState('');
+  if(!src||src===failed)return fallback;
+  return React.createElement('img',{key:src,className:css,width:24,height:24,alt:'',
+    style:{objectFit:'contain',borderRadius:6,flexShrink:0},src,onError:()=>setFailed(src)});
+}
 // Keep the floating menu in the selector's DOM for Semi's outside-click handling.
 // The native top layer escapes the scroll container without moving the model rows.
 function useKeyMenu(React,menu,setMenu,opened){
@@ -364,10 +576,15 @@ function ModelGroups({React,opened,hidden,disabled,modelList,selectedModelId,onM
   const {anchor,popup}=useKeyMenu(React,menu,setMenu,opened&&!hidden);
   React.useEffect(()=>{
     if(!opened){setQuery('');setMenu('');return}
-    let live=true;
-    const load=()=>providerRequest().then(list=>{if(live)setRows(list)}).catch(()=>{if(live)setRows([])});
+    ModelSync.refreshPending();
+    let request=0;
+    const load=async()=>{
+      const current=++request;
+      const list=await providerRequest().catch(()=>[]);
+      if(current===request)setRows(list);
+    };
     load();window.addEventListener('cf-models',load);
-    return ()=>{live=false;window.removeEventListener('cf-models',load)};
+    return ()=>{request++;window.removeEventListener('cf-models',load)};
   },[opened]);
   if(hidden||!opened)return null;
   const groups=new Map(),byID=new Map();
@@ -376,7 +593,7 @@ function ModelGroups({React,opened,hidden,disabled,modelList,selectedModelId,onM
   for(const item of modelList){
     const id=String(item.model_type);
     const {p,m}=byID.get(id)||{};
-    if(m&&!m.enabled)continue;
+    if((m&&!m.enabled)||(!m&&item.model_status_details?.is_upcoming_deprecated))continue;
     const name=p?providerName(p):String(item.model_series?.series_name||'其他模型');
     if(![name,item.name,m?.model,id,p?.Class].some(t=>typeof t==='string'&&t.toLowerCase().includes(term)))continue;
     const key=p?p.Class+p.Endpoint:String(name);
@@ -400,7 +617,7 @@ function ModelGroups({React,opened,hidden,disabled,modelList,selectedModelId,onM
         setBusy(true);setError('');
         try{
           await providerRequest('switch',{Class:p.Class,Endpoint:p.Endpoint,Select:id});
-          setRows(await providerRequest());setMenu('');
+          notifyModelsChanged();setMenu('');
         }catch(e){setError(e.message)}finally{setBusy(false)}
       },{key:id,title:label,'aria-pressed':active===id})),
       btn('＋ 添加 API 密钥',()=>{setMenu('');openProviders(()=>{},p,'add')},{className:'cf-add'}),h('small',null,'切换后对所有空间生效')));
@@ -432,7 +649,8 @@ function ModelGroups({React,opened,hidden,disabled,modelList,selectedModelId,onM
     .cf-mg .cf-mg-keys{position:absolute;inset:auto;z-index:10;margin:0;box-sizing:border-box;width:min(280px,94vw);color:var(--coz-fg-primary,#262940);font:inherit;background:var(--coz-bg-plus,#fff);overflow:auto;box-shadow:0 5px 22px #15173520,0 1px 4px #1517350a;padding:10px;border-radius:12px;border:1px solid var(--coz-stroke-primary,#dedee8)}
     .cf-mg .cf-mg-keys[popover]{position:fixed}
     .cf-mg-keys button{overflow-wrap:anywhere}
-    .cf-mg-keys button[aria-pressed=true]{font-weight:500;background:var(--coz-mg-primary,#eeeef9)}
+    .cf-mg-keys button[aria-pressed=true]{font-weight:500;background:transparent;color:#354052}
+    .dark .cf-mg-keys button[aria-pressed=true]{color:var(--coz-fg-primary,#e3e7ef)}
     .cf-mg-keys svg{flex:none}
     .cf-mg-keys::backdrop{background:transparent;pointer-events:none}
     `),

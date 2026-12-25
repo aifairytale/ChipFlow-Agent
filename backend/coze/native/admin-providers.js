@@ -28,7 +28,7 @@ async function configure(button,addModel){
       ||rows.find(p=>supplier?vendorID(p)===supplier:driver!=='GPT'||vendorID(p)==='openai');
     if(!target)throw Error('暂时无法读取此供应商，请刷新重试。');
     const reload=()=>{if(location.hash==='#model-management')loadModelManagementPage()};
-    await openProviders(reload,target,!target.Models.length?'add':addModel?'model':true);
+    await openProviders(reload,target,!currentKey(target)?'add':addModel?'model':true);
   }catch(error){alert(error.message)}finally{button.disabled=false}
 }
 function escape(value){
@@ -36,4 +36,4 @@ function escape(value){
   div.textContent=String(value);
   return div.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
-return {controls,configure,icon,escape,supplierFor};
+return {controls,configure,icon,escape,supplierFor,notifyModelsChanged};

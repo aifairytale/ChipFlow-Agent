@@ -40,7 +40,12 @@ func registerAgents(s *server.Hertz) {
 			if e != nil {
 				return e
 			}
-			reply, e := client.Generate(test, []*schema.Message{schema.UserMessage("Reply only OK")}, einomodel.WithMaxTokens(32))
+			limit := 32
+			if name, _ := modelmgr.TeamoProfile(m.Model); name != "" {
+				// Reasoning and visible output share the response budget.
+				limit = 256
+			}
+			reply, e := client.Generate(test, []*schema.Message{schema.UserMessage("Reply only OK")}, einomodel.WithMaxTokens(limit))
 			if e != nil || reply == nil {
 				return errors.New("no response")
 			}
