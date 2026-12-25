@@ -20,6 +20,7 @@ if __name__ == "__main__":
     parser.add_argument("--wsl", action="store_true", help="Check releases in WSL using Windows Node.js")
     args = parser.parse_args()
     subprocess.run(["node", "--test", str(Path(__file__).with_name("providers.test.cjs")),
+                    str(Path(__file__).with_name("eprj3-tools.test.cjs")),
                     str(Path(__file__).with_name("teamo") / "panel.test.cjs"),
                     str(Path(__file__).with_name("plugin-groups.test.cjs")), str(Path(__file__).with_name("node-ui.test.cjs"))], check=True)
     check("library", library_script())
@@ -38,6 +39,8 @@ if __name__ == "__main__":
             raw = original.read_bytes()
         patched = patch(filename, raw.decode()).encode()
         check(filename, patched)
+        if filename == CHUNKS[0]:
+            subprocess.run(["node", str(Path(__file__).with_name("eprj3-chunk.test.cjs"))], input=patched, check=True)
         if filename in (CHUNKS[0], CHUNKS[2]):
             model_chunks.append(patched)
     subprocess.run(["node", str(Path(__file__).with_name("check_model_refresh.cjs"))],

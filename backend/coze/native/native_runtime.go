@@ -16,6 +16,7 @@ import (
 
 type localRule struct {
 	Name    string   `json:"name"`
+	EPRJ3   bool     `json:"eprj3_plugin"`
 	Scripts []string `json:"scripts"`
 	EDA     bool     `json:"eda"`
 }

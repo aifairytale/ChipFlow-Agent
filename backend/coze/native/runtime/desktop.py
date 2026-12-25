@@ -52,6 +52,9 @@ class Desktop:
         check_scope(req, self.user, self.space)
         if req["operation"] == "native":
             validate_entry(req, self.policy)
+        elif req["operation"] == "eprj3":
+            from eprj3 import check_request
+            check_request(req, self.policy)
         elif req["operation"] != "native_probe":
             raise ValueError("Unknown desktop operation")
         with subprocess.Popen(self.command, cwd=self.cwd, stdin=subprocess.PIPE,

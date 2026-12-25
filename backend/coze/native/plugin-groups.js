@@ -1,5 +1,5 @@
-// Only the LLM node's native plugin picker supplies this context.
-function createToolGroups(categories) {
+// Use Coze's online product rows for binding, never a second copy of the tool list.
+function createToolGroups(categories, products = {}) {
   let Context, React;
   function provider(R, child, value) {
     React=R;
@@ -19,6 +19,18 @@ function createToolGroups(categories) {
     }
     return [...groups].filter(([,items])=>items.length);
   }
+  function matches(id, rows, query) {
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    const exact = rows.filter(row => row.name?.toLowerCase() === q);
+    if (exact.length) return exact;
+    const groups = group(id, rows);
+    return groups.flatMap(([label, tools]) => tools.filter(row => {
+      const info = products[id]?.tools[row.api_id];
+      return [label, row.name, row.description, info?.title, info?.summary]
+        .some(text => text?.toLowerCase().includes(q));
+    }));
+  }
   function merge(list,plugin,items,isDraft){
     const seen=new Set(list.map(i=>String(i.api_id)));
     const next=list.slice();
@@ -33,12 +45,16 @@ function createToolGroups(categories) {
   function Panel({plugin,items,render}){
     const ctx=React.useContext(Context), h=React.createElement;
     const [busy,setBusy]=React.useState(false),[error,setError]=React.useState('');
+    const [query,setQuery]=React.useState('');
     const latest=React.useRef(ctx);
     latest.current=ctx;
     React.useEffect(()=>()=>{latest.current=null},[]);
-    if(!ctx)return items.map(render);
+    const product=products[plugin.id];
+    if(!ctx || (ctx.external && !product))return items.map(render);
     const selected=new Set(ctx.list.map(x=>String(x.api_id)));
-    const groups=group(plugin.id,items);
+    const filtered=matches(plugin.id,items,query);
+    const searching=!!query.trim();
+    const groups=group(plugin.id,filtered);
     const pending=rows=>rows.filter(x=>!selected.has(String(x.api_id)));
     const update=async(rows,remove)=>{
       if(busy)return;
@@ -59,20 +75,29 @@ function createToolGroups(categories) {
       return h('button',{type:'button',disabled:busy,onClick:()=>update(rows,remove),
         style:{cursor:busy?'wait':'pointer',border:0,borderRadius:7,padding:'6px 14px',minWidth:98,
           background:remove?'#eeeef4':all?'#5149da':'#eeedff',color:remove?'#505061':all?'white':'#4841cb',
-          fontWeight:600,fontSize:13}},remove?(all?'全部移除':'移除本类'):(all?'全部添加':'添加本类'));
+          fontWeight:600,fontSize:13}},all && searching ? (remove?'移除匹配项':'添加匹配项') :
+          remove?(all?'全部移除':'移除本类'):(all?'全部添加':'添加本类'));
     };
     const line={display:'flex',alignItems:'center',gap:10,padding:'10px 16px',borderBottom:'1px solid #e5e5ec'};
     return h('div',{style:{background:'white'}},
       h('div',{style:{...line,background:'#f6f6fb'}},
         h('strong',{style:{fontSize:14}},'工具分类'),
         h('span',{style:{flex:1,color:'#656579',fontSize:12}},'已选 '+(items.length-pending(items).length)+' / '+items.length+' · 运行时按权限过滤'),
-        action(items,true)),
+        filtered.length ? action(filtered,true) : null),
       error&&h('p',{role:'alert',style:{color:'#b3283c',padding:8}},error),
+      ...(product ? [h('div',{key:'filter',style:line},
+        h('input',{type:'search',value:query,placeholder:'搜索工具名、用途或类别',
+          'aria-label':'搜索 '+product.name+' 工具',onChange:e=>setQuery(e.target.value),
+          onKeyDown:e=>e.stopPropagation(),style:{flex:1,minWidth:0,fontSize:13,border:'1px solid #dedee8',
+            borderRadius:7,color:'#354052',padding:'7px 10px',background:'transparent'}}),
+        h('span',{role:'status',style:{color:'#656579',fontSize:12}},
+          filtered.length ? filtered.length+' 个工具' : '没有匹配的工具'))] : []),
       ...groups.map(([name,rows])=>h(Section,{key:name,name,rows,render,line,
-        count:rows.length-pending(rows).length,button:action(rows)})));
+        searching,count:rows.length-pending(rows).length,button:action(rows)})));
   }
-  function Section({name,rows,render,line,count,button}){
-    const h=React.createElement,[open,toggle]=React.useState(false);
+  function Section({name,rows,render,line,count,button,searching}){
+    const h=React.createElement,[open,toggle]=React.useState(searching);
+    React.useEffect(()=>toggle(searching),[searching]);
     return h('section',null,h('div',{style:line},
       h('button',{type:'button','aria-expanded':open,onClick:()=>toggle(!open),
         style:{cursor:'pointer',display:'flex',alignItems:'center',gap:10,background:'transparent',border:0,
@@ -94,11 +119,12 @@ function createToolGroups(categories) {
       const info = details?.plugin_detail_map?.[id];
       if (!plugins.has(id)) {
         plugins.set(id, {
-          id, title: info?.name || row.plugin_name || '插件 ' + id,
+          id, title: info?.name || products[id]?.name || row.plugin_name || '插件 ' + id,
           icon: info?.icon_url, tools: []
         });
       }
-      const name = details?.plugin_api_detail_map?.[row.api_id]?.name || row.api_name || row.name;
+      const name = details?.plugin_api_detail_map?.[row.api_id]?.name || row.api_name ||
+        products[id]?.tools[row.api_id]?.name || row.name;
       plugins.get(id).tools.push({name: name || '工具 ' + row.api_id, row});
     }
     return Array.from(plugins.values(), ({id, title, icon, tools}) => ({
@@ -166,10 +192,11 @@ function createToolGroups(categories) {
         })));
   }
 
-  function BoundList({R, rows, details, render, editor}) {
+  function BoundList({R, rows, details, render, editor, only}) {
     // Interleaved A1, B1, A2 bindings should still display A above B after
     // removing A1. Keep this order local to the node, never sort stored rows.
-    const byId = new Map(boundPlugins(rows, details).map(plugin => [plugin.id, plugin]));
+    const displayRows = only ? rows.filter(row => String(row.plugin_id) === only) : rows;
+    const byId = new Map(boundPlugins(displayRows, details).map(plugin => [plugin.id, plugin]));
     const [order, setOrder] = R.useState([...byId.keys()]);
     const visible = [...new Set([...order, ...byId.keys()])].filter(id => byId.has(id));
     R.useEffect(() => {
@@ -191,11 +218,22 @@ function createToolGroups(categories) {
   }
 
   function bound(R, external, nodeKey, rows, details, render, editor) {
-    if (external) return rows.map(row => render(row));
+    if (external) {
+      // External agents retain their standard cards for every other plugin.
+      // Keep all rows in the editor so a category removal preserves siblings.
+      const shown = new Set();
+      return rows.map(row => {
+        const id = String(row.plugin_id);
+        if (!products[id]) return render(row);
+        if (shown.has(id)) return null;
+        shown.add(id);
+        return R.createElement(BoundList, {key: nodeKey+'/'+id, R, rows, details, render, editor, only: id});
+      });
+    }
     return R.createElement(BoundList, {key: nodeKey, R, rows, details, render, editor});
   }
 
-  return {provider, panel, group, merge, bound, boundPlugins};
+  return {provider, panel, group, matches, merge, bound, boundPlugins};
 }
 
 if (typeof document !== 'undefined') {

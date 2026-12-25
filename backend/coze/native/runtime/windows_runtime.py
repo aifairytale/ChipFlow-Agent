@@ -134,7 +134,12 @@ def desktop_access(enabled, cancel):
 
 
 def run(req, node, eda, rules, cancel=None, powershell=None):
-    rule = validate_entry(req, rules)
+    if req.get("operation") == "eprj3":
+        import eprj3
+        rule = eprj3.check_request(req, rules)
+        req = eprj3.prepare(req, rule, eda)
+    else:
+        rule = validate_entry(req, rules)
     if not rule.get("eda"):
         eda = None
     deadline = time.monotonic() + TIMEOUT
@@ -197,6 +202,9 @@ def invoke(req, node, eda, cancel, powershell, deadline):
                 return data[:runner.MAX_LOG].decode("utf-8", "replace") + ("\n…[truncated]" if len(data) > runner.MAX_LOG else "")
             result = dict(exit_code=124 if timeout else proc.returncode, stdout=log(out),
                           stderr="本机执行超时" if timeout else log(err), files=[])
+            if req.get("operation") == "eprj3":
+                import eprj3
+                return eprj3.finish(req, result, out, eda)
             if req["script"] == CLI_NAME and result["exit_code"] == 0:
                 out.seek(0)
                 detail = cli_error(args, out.read(4 << 20))
@@ -227,7 +235,7 @@ def main():
                         execution_state=state)
     if req.get("operation") == "native_probe":
         return probe(opt.node, opt.eda)
-    if req.get("operation") != "native":
+    if req.get("operation") not in ("native", "eprj3"):
         raise ValueError("Invalid operation")
     cancel = threading.Event()
     def disconnected():

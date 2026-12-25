@@ -134,7 +134,7 @@ class Handler(socketserver.StreamRequestHandler):
             op = req["operation"]
             if op == "sandbox":
                 answer = sandbox(raw)
-            elif op in ("native", "native_probe"):
+            elif op in ("native", "native_probe", "eprj3"):
                 if not self.server.desktop:
                     raise ValueError("未启用 Windows 本机运行环境")
                 with EDA_SLOT:
@@ -155,7 +155,7 @@ class Handler(socketserver.StreamRequestHandler):
             answer = {"error": str(exc)[:300]}
         except Exception as exc:
             answer = {"error": "本机执行失败 " + type(exc).__name__}
-        print(str(op)[:24] if op in TOOLS or op in ("cli_poll", "cli_finish", "sandbox", "native", "native_probe", "eda_status", "eda_docs", "eda_validate", "ping") else "invalid",
+        print(str(op)[:24] if op in TOOLS or op in ("cli_poll", "cli_finish", "sandbox", "native", "native_probe", "eprj3", "eda_status", "eda_docs", "eda_validate", "ping") else "invalid",
               "failed" if answer.get("error") or answer.get("exit_code") else "complete",
               round(time.monotonic()-started, 2), flush=True)
         self.wfile.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")

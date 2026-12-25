@@ -52,6 +52,7 @@ type SkillResultFile struct {
 }
 type SkillResult struct {
 	Task    int64             `json:"task_id,omitempty,string"`
+	Status  string            `json:"status,omitempty"`
 	Runtime string            `json:"runtime,omitempty"`
 	ID      string            `json:"id"`
 	Script  string            `json:"script"`
@@ -68,7 +69,7 @@ func Dispatch(ctx context.Context, req any) (json.RawMessage, error) {
 		return nil, errors.New("未配置运行目录")
 	}
 	timeout := 75 * time.Second
-	if p, ok := req.(map[string]any); ok && p["operation"] == "native" {
+	if p, ok := req.(map[string]any); ok && (p["operation"] == "native" || p["operation"] == "eprj3") {
 		timeout = 11 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -258,31 +259,41 @@ func runSkill(ctx context.Context, uid, space int64, dir string, s Skill, c Skil
 		}
 		inputs = append(inputs, skillBlob{Name: f.Name, Data: data, Unpack: f.Unpack})
 	}
+	return dispatchSkill(ctx, space, dir, s, c.Script, map[string]any{"operation": op, "user": fmt.Sprint(uid), "space": fmt.Sprint(space), "script": c.Script, "archive": b.data,
+		"root": b.root, "args": c.Args, "stdin": c.Stdin, "inputs": inputs, "outputs": c.Outputs})
+}
+
+func dispatchSkill(ctx context.Context, space int64, dir string, s Skill, script string, req map[string]any) (*SkillResult, error) {
 	start := time.Now()
-	result := &SkillResult{ID: ID(), Script: c.Script, Started: start.UnixMilli(), Exit: -1, Files: []SkillResultFile{}}
-	result.Runtime = op
+	op := req["operation"].(string)
+	result := &SkillResult{ID: ID(), Runtime: op, Script: script, Started: start.UnixMilli(), Exit: -1, Files: []SkillResultFile{}}
+	// Keep artifact references scoped to the initiating workflow, including plugin snapshots.
 	scope := CurrentCLI(ctx)
-	if scope.valid() && scope.User == uid && scope.Space == space {
+	if scope.valid() && req["user"] == fmt.Sprint(scope.User) && scope.Space == space {
 		result.Task = scope.Task
 	}
-	raw, e := Dispatch(ctx, map[string]any{"operation": op, "user": fmt.Sprint(uid), "space": fmt.Sprint(space), "script": c.Script, "archive": b.data,
-		"root": b.root, "args": c.Args, "stdin": c.Stdin, "inputs": inputs, "outputs": c.Outputs})
+	raw, e := Dispatch(ctx, req)
 	result.Elapsed = time.Since(start).Milliseconds()
 	var resp struct {
-		Code  *int        `json:"exit_code"`
-		Out   string      `json:"stdout"`
-		Err   string      `json:"stderr"`
-		Files []skillBlob `json:"files"`
+		Status string
+		Code   *int        `json:"exit_code"`
+		Out    string      `json:"stdout"`
+		Err    string      `json:"stderr"`
+		Files  []skillBlob `json:"files"`
 	}
 	if e != nil {
+		if op == "eprj3" {
+			return nil, e
+		}
 		result.Err = e.Error()
 	} else if json.Unmarshal(raw, &resp) != nil || resp.Code == nil || len(resp.Files) > 16 || len(resp.Out)+len(resp.Err) > 80000 {
 		return nil, errors.New("执行器结果无效")
 	} else {
+		result.Status = resp.Status
 		result.Exit, result.Out, result.Err = *resp.Code, resp.Out, resp.Err
 	}
 	used := map[string]bool{}
-	size = 0
+	size := 0
 	for _, file := range resp.Files {
 		size += len(file.Data)
 		if size > maxZip || used[file.Name] || !safeName(file.Name) || path.Base(file.Name) != file.Name || len(file.Name) > 200 {
@@ -317,7 +328,7 @@ func runSkill(ctx context.Context, uid, space int64, dir string, s Skill, c Skil
 	mu.Lock()
 	defer mu.Unlock()
 	latest, e := readSkill(dir, s.ID)
-	if e != nil || latest.BundleID != s.BundleID || latest.NativeRun != s.NativeRun || latest.AllowRun != s.AllowRun || (s.NativeRun && !latest.accepts(c.Script)) {
+	if e != nil || latest.BundleID != s.BundleID || latest.NativeRun != s.NativeRun || latest.AllowRun != s.AllowRun || (op == "native" && !latest.accepts(script)) || (op == "eprj3" && !eprj3Allowed(dir, latest)) {
 		return nil, errors.New("技能已变更或授权已撤销")
 	}
 	dest := logDir(dir, s.ID)
@@ -327,7 +338,20 @@ func runSkill(ctx context.Context, uid, space int64, dir string, s Skill, c Skil
 	}
 	committed = true
 	if history, e := skillHistory(dir, s.ID); e == nil && len(history) > 30 {
-		removeReports(ctx, dir, s.ID, history[30:])
+		// Plugin calls must not evict existing Skill runs. Read-only calls must not evict projects.
+		var same []SkillResult
+		for _, r := range history {
+			if (r.Runtime == "eprj3") != (op == "eprj3") {
+				continue
+			}
+			if op == "eprj3" && (len(r.Files) == 0) != (len(result.Files) == 0) {
+				continue
+			}
+			same = append(same, r)
+		}
+		if len(same) > 30 {
+			removeReports(ctx, dir, s.ID, same[30:])
+		}
 	}
 	return result, nil
 }

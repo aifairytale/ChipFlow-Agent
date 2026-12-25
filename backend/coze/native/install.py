@@ -255,6 +255,9 @@ src=context_file.read_text()
 if "externalagents.SessionRun" not in src:
     src=replace_once(src,"import (",'import (\n "github.com/coze-dev/coze-studio/backend/domain/externalagents"')
     context_file.write_text(replace_once(src,"type AppVariables struct {","type AppVariables struct {\n AgentSessions externalagents.SessionRun"))
+import eprj3_install
+eprj3_install.install(base, replace_once)
+
 callbacks=base/"internal/execute/callback.go"
 src=callbacks.read_text()
 if "AgentSessions.Commit" not in src:

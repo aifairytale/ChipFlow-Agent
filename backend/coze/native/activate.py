@@ -28,8 +28,12 @@ def library_script():
     js = js.replace(b"__DSH_APP_ICON__",b"data:image/svg+xml;base64,"+base64.b64encode(Path(__file__).with_name("dsh.svg").read_bytes()))
     js = js.replace(b"/* providers */",provider_script().encode())
     groups = Path(__file__).with_name("plugin-groups.js").read_bytes()
+    from eprj3_plugin import picker_config
     config = json.loads(Path(__file__).with_name("plugin-groups.json").read_text(encoding="utf8"))
-    groups += b"\nconst ToolGroups=createToolGroups("+json.dumps(config).encode()+b");\n"
+    products = picker_config()
+    config.update({key: product["groups"] for key, product in products.items()})
+    metadata = {key: {"name": product["name"], "tools": product["tools"]} for key, product in products.items()}
+    groups += b"\nconst ToolGroups=createToolGroups(" + json.dumps(config).encode() + b"," + json.dumps(metadata).encode() + b");\n"
     js = js.replace(b"/* plugin groups */",groups)
     notices = Path(__file__).with_name("preview-licenses.txt").read_bytes().replace(b"*/", b"* /")
     vendor = Path(__file__).with_name("preview-vendor.js").read_bytes()

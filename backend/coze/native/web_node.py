@@ -20,7 +20,7 @@ def patch(name, src):
     if name in panels:
         rows, plugin, visible, market = panels[name]
         start = f'children:null=={rows}?void 0:{rows}.map(e=>'
-        src = replace(src,start,f'children:null=={rows}?void 0:window.ChipFlowLibrary.ToolGroups.panel({plugin},{rows},{visible}&&(!{market}||String({plugin}.id)==="986"),e=>')
+        src = replace(src,start,f'children:null=={rows}?void 0:window.ChipFlowLibrary.ToolGroups.panel({plugin},{rows},{visible}&&(!{market}||["986","987"].includes(String({plugin}.id))),e=>')
     if name == CHUNKS[0]:
         # Keep the workflow's native model service and the useModels hook in sync
         # with supplier edits, including edits made in a second tab.
@@ -32,8 +32,8 @@ def patch(name, src):
                       'e.models=yield(0,s.G)({cfRefresh,info:e.globalState.info,spaceId:e.globalState.spaceId,document:e.document,isBindDouyin:e.globalState.isBindDouyin})')
         src = replace(src, 't.getModels())&&void 0!==e?e:[]);return(0,h.useEffect)(()=>{var e=n.onDependencyChange',
                       't.getModels())&&void 0!==e?e:[]);window.ChipFlowLibrary.ModelSync.useUpdates(h,t,r);return(0,h.useEffect)(()=>{var e=n.onDependencyChange')
-        # Render native leaf cards only for open categories. The external Agent
-        # uses the same renderer, with its existing flat row layout.
+        # Reuse the built-in plugin picker and cards. Only EasyEDA EPRJ3 gets
+        # grouped selection in the external Agent; keep its other rows as-is.
         src = replace(src, 'o.map(e=>{var t,n,o,r=null==w?void 0:null===(t=w.plugin_detail_map)',
                       'window.ChipFlowLibrary.ToolGroups.bound(O,e.external,f.workflowId+"/"+g.id,o,w,(e,cfTitle,cfRemove)=>{var t,n,o,r=null==w?void 0:null===(t=w.plugin_detail_map)')
         # Reuse IconCozTrashCan and Tooltip from the native IconNameDescCard.
@@ -45,7 +45,9 @@ def patch(name, src):
                       'title:cfTitle||i,pasteTitle:cfTitle||(null==a?void 0:a.name),className:cfTitle?"cf-bound-card":void 0,showDeleteBtn:!cfRemove')
         src = replace(src, 'nameSuffix:l,readonly:d,className:c,descriptionTooltipPosition:"bottom"',
                       'nameSuffix:l,readonly:d,className:c,showDeleteBtn:e.showDeleteBtn,descriptionTooltipPosition:"bottom"')
-        src = replace(src, 'children:C.content}', 'children:e.external?C.content:window.ChipFlowLibrary.ToolGroups.provider(O,C.content,{list:v?.pluginFCParam?.pluginList||[],check:(id,version)=>w.addApiCheck(id,version),isDraft:ty.rK,change:list=>c(tx.Plugin,list)})}')
+        src = replace(src, 'if(e===tx.Plugin)null==u||u((0,D._)((0,c._)({},d),{pluginFCParam:{pluginList:t}}))',
+                      'if(e===tx.Plugin)null==u||u((0,D._)((0,c._)({},d),{pluginFCParam:{...d.pluginFCParam,pluginList:t}}))')
+        src = replace(src, 'children:C.content}', 'children:window.ChipFlowLibrary.ToolGroups.provider(O,C.content,{external:e.external,list:v?.pluginFCParam?.pluginList||[],check:(id,version)=>w.addApiCheck(id,version),isDraft:ty.rK,change:list=>c(tx.Plugin,list)})}')
     if name in CHUNKS[5:]:
         return src
     if name.startswith("index~0."):

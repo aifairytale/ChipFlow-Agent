@@ -6,6 +6,10 @@
 
 大模型节点根据当前凭据识别 OpenAI Responses 和 Anthropic Messages。GPT-6.3 Astra 与 Claude Opus 5.6 的地址、思考强度、缓存、工具、图像、结构化输出和验收方法见 [TeamoRouter 接入说明](coze/native/TEAMOROUTER.md)。
 
+## EasyEDA EPRJ3 插件 987
+
+在「探索 → 工具插件 → 本地插件」中找到 `EasyEDA EPRJ3`，可按六个类别选用 54 个工具。与 EasyEDA CLI 共用下面的构建和部署流程，两个插件和节点技能分别绑定。执行 EPRJ3 工具需在当前空间导入并授权对应的 `easyeda-eprj3` 包。工具目录、快照传递和测试步骤见 [EasyEDA EPRJ3 使用说明](coze/native/EPRJ3.md)。
+
 ## EasyEDA CLI 插件 986
 
 本构建包含 EasyEDA CLI 的 18 个规范工具及原来的 3 个兼容入口。模型节点在「工具」中选择 EasyEDA CLI 的具体操作。技能独立绑定，旧节点如需插件须手动补选。工作流也可以单独使用插件节点。详见[工具清单、文件接口和本机审核](coze/native/EASYEDA_CLI.md)。

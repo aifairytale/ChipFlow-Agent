@@ -1,6 +1,7 @@
 {
   "7981d6d8449615a21b93ec19ca5e4bf616e244acc086d2f9f81eaef36a082654": {
     "name": "easyeda-eprj3",
+    "eprj3_plugin": true,
     "repacked_sha256": "267c325d692b8e8362fe82776b5375044d565dca0e85528ee8d93c7b25ec67d4",
     "eda": true,
     "scripts": [
